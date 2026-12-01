@@ -293,6 +293,43 @@ func TestWsSendTypingCanceledDoesNotDebounce(t *testing.T) {
 	}
 }
 
+func TestWsSendTypingFailedSendRollsBackDebounce(t *testing.T) {
+	mc, wsReqs := newTestWsAndHTTPClient(t, nil)
+
+	// Occupy the send semaphore so the typing attempt times out inside wsSend.
+	_, sem, ok := mc.wsSendSnapshot()
+	if !ok {
+		t.Fatal("expected connected websocket")
+	}
+
+	sem <- struct{}{}
+
+	shortCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	err := mc.WsSendTypingContext(shortCtx, "chan-rollback", "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+
+	<-sem
+
+	// Immediate retry must succeed because the failed attempt rolled back lastTypingSent.
+	err = mc.WsSendTypingContext(t.Context(), "chan-rollback", "")
+	if err != nil {
+		t.Fatalf("WsSendTypingContext retry after failure failed: %v", err)
+	}
+
+	select {
+	case req := <-wsReqs:
+		if req.Action != "user_typing" {
+			t.Fatalf("expected user_typing action, got %q", req.Action)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for user_typing retry")
+	}
+}
+
 func TestUpdateStatusRefreshesActivityOnlyForSelfOnline(t *testing.T) {
 	var meCalls atomic.Int32
 
