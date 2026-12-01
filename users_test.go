@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	testSelfID      = "userid00000000000000000001"
-	testOtherID     = "userid00000000000000000002"
-	testUsername    = "alice"
-	testUserJSON    = `{"id":"userid00000000000000000001","username":"alice"}`
-	testUsersMePath = "/api/v4/users/me"
+	testSelfID             = "userid00000000000000000001"
+	testOtherID            = "userid00000000000000000002"
+	testUsername           = "alice"
+	testUserJSON           = `{"id":"userid00000000000000000001","username":"alice"}`
+	testUsersMePath        = "/api/v4/users/me"
+	testActionActiveStatus = "user_update_active_status"
 )
 
 func startTestWsServer(t *testing.T, httpHandler http.Handler) (*httptest.Server, <-chan model.WebSocketRequest) {
@@ -118,7 +119,7 @@ func TestWsUpdateActiveStatus(t *testing.T) {
 
 	select {
 	case req := <-wsReqs:
-		if req.Action != "user_update_active_status" {
+		if req.Action != testActionActiveStatus {
 			t.Fatalf("expected action user_update_active_status, got %q", req.Action)
 		}
 
@@ -166,7 +167,7 @@ func TestRefreshActivity(t *testing.T) {
 
 	select {
 	case req := <-wsReqs:
-		if req.Action != "user_update_active_status" {
+		if req.Action != testActionActiveStatus {
 			t.Fatalf("expected action user_update_active_status, got %q", req.Action)
 		}
 
@@ -327,6 +328,41 @@ func TestWsSendTypingFailedSendRollsBackDebounce(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for user_typing retry")
+	}
+}
+
+func TestWsGetStatusesByIdsIgnoresSupersededSocket(t *testing.T) {
+	mc, wsReqs := newTestWsAndHTTPClient(t, nil)
+	staleWs := &model.WebSocketClient{}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// A stale resync referencing an older socket must fail without sending on
+	// or retiring the currently installed healthy replacement socket.
+	err := mc.wsGetStatusesByIds(canceledCtx, staleWs, []string{testSelfID})
+	if err == nil {
+		t.Fatal("expected error for superseded websocket")
+	}
+
+	ws, connected := mc.wsSnapshot()
+	if !connected || ws == nil {
+		t.Fatal("replacement websocket should remain connected")
+	}
+
+	// Verify the healthy replacement socket still sends normally.
+	err = mc.WsUpdateActiveStatus(true, false)
+	if err != nil {
+		t.Fatalf("replacement websocket send failed: %v", err)
+	}
+
+	select {
+	case req := <-wsReqs:
+		if req.Action != testActionActiveStatus {
+			t.Fatalf("expected user_update_active_status on replacement socket, got %q", req.Action)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for frame on replacement socket")
 	}
 }
 
