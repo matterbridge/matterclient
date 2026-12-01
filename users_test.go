@@ -97,6 +97,12 @@ func newTestWsAndHTTPClient(t *testing.T, httpHandler http.Handler) (*Client, <-
 	mc.WsConnected = true
 	mc.wsMu.Unlock()
 
+	t.Cleanup(func() {
+		if cur, _ := mc.wsSnapshot(); cur != nil && cur != wsClient {
+			discardWs(cur)
+		}
+	})
+
 	return mc, wsReqs
 }
 
