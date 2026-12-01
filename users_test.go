@@ -366,6 +366,113 @@ func TestWsGetStatusesByIdsIgnoresSupersededSocket(t *testing.T) {
 	}
 }
 
+func TestWsSendRetiresStalledSocketOnTimeout(t *testing.T) {
+	mc, _ := newTestWsAndHTTPClient(t, nil)
+	ws, sem, ok := mc.wsSendSnapshot()
+
+	if !ok {
+		t.Fatal("expected connected websocket")
+	}
+
+	release := make(chan struct{})
+	defer close(release)
+
+	timeoutCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	// Simulate a send blocked on a stalled writer; timeout must retire the socket.
+	err := mc.wsSend(timeoutCtx, ws, sem, func() {
+		<-release
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+
+	_, connected := mc.wsSnapshot()
+	if connected {
+		t.Fatal("expected stalled websocket to be retired (WsConnected=false)")
+	}
+}
+
+func TestResyncStatusesPropagatesSendFailure(t *testing.T) {
+	mc, _ := newTestWsAndHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testUsersMePath {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(testUserJSON))
+
+			return
+		}
+
+		http.NotFound(w, r)
+	}))
+
+	loginCtx, cancelLogin := context.WithCancel(t.Context())
+	defer cancelLogin()
+
+	mc.loginCtx.Store(&loginCtx)
+
+	mc.Users.mu.Lock()
+	mc.Users.users[testSelfID] = &model.User{Id: testSelfID, Username: testUsername}
+	mc.Users.mu.Unlock()
+
+	ws, _ := mc.wsSnapshot()
+
+	// Mark socket disconnected so wsGetStatusesByIds fails immediately; resyncStatuses
+	// must return an error rather than reporting success.
+	mc.wsMu.Lock()
+	mc.WsConnected = false
+	mc.wsMu.Unlock()
+
+	err := mc.resyncStatuses(loginCtx, ws)
+	if err == nil {
+		t.Fatal("expected resyncStatuses to return error on failed status send")
+	}
+}
+
+func TestAlignWsSessionTokenRespectsLogoutAndRotatesStaleToken(t *testing.T) {
+	var meCalls atomic.Int32
+
+	mc, _ := newTestWsAndHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testUsersMePath {
+			meCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(testUserJSON))
+
+			return
+		}
+
+		http.NotFound(w, r)
+	}))
+
+	// Canceled loginCtx (logout) must abort without attempting recovery or GetMe.
+	canceledLogin, cancelLogin := context.WithCancel(t.Context())
+	cancelLogin()
+
+	mc.reconnectWsIfTokenStale(canceledLogin, "new-token")
+
+	if got := meCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 GetMe calls after logout, got %d", got)
+	}
+
+	// Live loginCtx with stale ws.AuthToken triggers recoverWs and installs a
+	// fresh socket using the updated Client.AuthToken.
+	liveLogin, cancelLive := context.WithCancel(t.Context())
+	defer cancelLive()
+
+	mc.Client.AuthToken = "new-token"
+
+	mc.reconnectWsIfTokenStale(liveLogin, "new-token")
+
+	newWs, connected := mc.wsSnapshot()
+	if !connected || newWs == nil {
+		t.Fatal("expected rotated websocket to be connected")
+	}
+
+	if newWs.AuthToken != "new-token" {
+		t.Fatalf("expected rotated websocket AuthToken %q, got %q", "new-token", newWs.AuthToken)
+	}
+}
+
 func TestUpdateStatusRefreshesActivityOnlyForSelfOnline(t *testing.T) {
 	var meCalls atomic.Int32
 
