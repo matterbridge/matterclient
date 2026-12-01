@@ -1,7 +1,9 @@
 package matterclient
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,10 +16,11 @@ import (
 )
 
 const (
-	testSelfID   = "userid00000000000000000001"
-	testOtherID  = "userid00000000000000000002"
-	testUsername = "alice"
-	testUserJSON = `{"id":"userid00000000000000000001","username":"alice"}`
+	testSelfID      = "userid00000000000000000001"
+	testOtherID     = "userid00000000000000000002"
+	testUsername    = "alice"
+	testUserJSON    = `{"id":"userid00000000000000000001","username":"alice"}`
+	testUsersMePath = "/api/v4/users/me"
 )
 
 func startTestWsServer(t *testing.T, httpHandler http.Handler) (*httptest.Server, <-chan model.WebSocketRequest) {
@@ -138,7 +141,7 @@ func TestRefreshActivity(t *testing.T) {
 	)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v4/users/me" {
+		if r.Method == http.MethodGet && r.URL.Path == testUsersMePath {
 			meCalls.Add(1)
 
 			if r.Header.Get("If-None-Match") != "" {
@@ -211,12 +214,82 @@ func TestRefreshActivityErrors(t *testing.T) {
 
 	// Connected WS + failing GetMe returns the HTTP error.
 	mc, _ := newTestWsAndHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusForbidden)
 	}))
 
 	err = mc.RefreshActivity(t.Context())
 	if err == nil {
-		t.Fatal("expected error when GetMe returns 500")
+		t.Fatal("expected error when GetMe returns 403")
+	}
+}
+
+func TestRefreshActivityRetriesOn401(t *testing.T) {
+	var (
+		meCalls    atomic.Int32
+		loginCalls atomic.Int32
+	)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == testUsersMePath:
+			if meCalls.Add(1) == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+
+				return
+			}
+
+			_, _ = w.Write([]byte(testUserJSON))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/users/login":
+			loginCalls.Add(1)
+			w.Header().Set("Token", "test-token")
+			_, _ = w.Write([]byte(testUserJSON))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	mc, _ := newTestWsAndHTTPClient(t, handler)
+
+	err := mc.RefreshActivity(t.Context())
+	if err != nil {
+		t.Fatalf("RefreshActivity should recover from 401, got: %v", err)
+	}
+
+	if got := loginCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 re-login call, got %d", got)
+	}
+
+	if got := meCalls.Load(); got != 2 {
+		t.Fatalf("expected 2 GetMe calls (401 + retry), got %d", got)
+	}
+}
+
+func TestWsSendTypingCanceledDoesNotDebounce(t *testing.T) {
+	mc, wsReqs := newTestWsAndHTTPClient(t, nil)
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := mc.WsSendTypingContext(canceledCtx, "chan1", "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// Retry with a live context must not be debounced by the canceled attempt.
+	err = mc.WsSendTypingContext(t.Context(), "chan1", "")
+	if err != nil {
+		t.Fatalf("WsSendTypingContext retry failed: %v", err)
+	}
+
+	select {
+	case req := <-wsReqs:
+		if req.Action != "user_typing" {
+			t.Fatalf("expected user_typing action, got %q", req.Action)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for user_typing after canceled attempt")
 	}
 }
 
@@ -238,7 +311,7 @@ func TestUpdateStatusRefreshesActivityOnlyForSelfOnline(t *testing.T) {
 
 			body, _ := st.ToJSON()
 			_, _ = w.Write(body)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/users/me":
+		case r.Method == http.MethodGet && r.URL.Path == testUsersMePath:
 			meCalls.Add(1)
 
 			_, _ = w.Write([]byte(testUserJSON))
