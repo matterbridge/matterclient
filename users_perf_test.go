@@ -4,101 +4,94 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-func TestLoadLocationCached(t *testing.T) {
-	loc, err := loadLocationCached("")
-	if err != nil || loc != time.UTC {
-		t.Fatalf("expected UTC for empty timezone, got %v, %v", loc, err)
-	}
-
-	loc, err = loadLocationCached("UTC")
-	if err != nil || loc != time.UTC {
-		t.Fatalf("expected UTC for UTC, got %v, %v", loc, err)
-	}
-
-	loc, err = loadLocationCached("Local")
-	if err != nil || loc != time.Local {
-		t.Fatalf("expected Local for Local, got %v, %v", loc, err)
-	}
-
-	loc1, err := loadLocationCached("Australia/Sydney")
-	if err != nil || loc1 == nil {
-		t.Fatalf("expected valid Australia/Sydney location, got %v, %v", loc1, err)
-	}
-
-	loc2, err := loadLocationCached("Australia/Sydney")
-	if err != nil || loc2 != loc1 {
-		t.Fatalf("expected cached pointer identity for Australia/Sydney, got %p vs %p (%v)", loc2, loc1, err)
-	}
-
-	badLoc, err := loadLocationCached("Invalid/NoSuchZone")
-	if err == nil || badLoc != nil {
-		t.Fatalf("expected error for invalid timezone, got %v, %v", badLoc, err)
-	}
-
-	tzLocMu.RLock()
-
-	_, badCached := tzLocCache["Invalid/NoSuchZone"]
-
-	tzLocMu.RUnlock()
-
-	if badCached {
-		t.Fatal("invalid timezone must not be cached")
-	}
-}
-
-func TestUserTimezoneLocationConcurrent(t *testing.T) {
-	if got := userTimezoneLocation(nil); got != nil {
-		t.Fatalf("expected nil for nil user, got %v", got)
-	}
-
-	loc1, err := loadLocationCached("Australia/Sydney")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	u := &model.User{
+func TestGetUserTimezoneAndSelfTimezone(t *testing.T) {
+	c := New("", "", "", "", "")
+	c.User = &model.User{
+		Id:       "me-id",
+		Username: "me",
 		Timezone: model.StringMap{
 			"useAutomaticTimezone": "true",
 			"automaticTimezone":    "Australia/Sydney",
+			"manualTimezone":       "UTC",
 		},
 	}
 
-	if got := userTimezoneLocation(u); got != loc1 {
-		t.Fatalf("expected cached Australia/Sydney location, got %v", got)
+	if got := c.GetSelfTimezone(); got != "Australia/Sydney" {
+		t.Fatalf("expected Australia/Sydney from m.User, got %q", got)
 	}
 
-	badUser := &model.User{
+	// Updating the cached self user takes precedence over m.User.
+	c.UpdateUser(&model.User{
+		Id:       "me-id",
+		Username: "me",
 		Timezone: model.StringMap{
-			"useAutomaticTimezone": "true",
-			"automaticTimezone":    "Invalid/NoSuchZone",
+			"useAutomaticTimezone": "false",
+			"automaticTimezone":    "Australia/Sydney",
+			"manualTimezone":       "America/New_York",
 		},
+	})
+
+	if got := c.GetSelfTimezone(); got != "America/New_York" {
+		t.Fatalf("expected cached manualTimezone America/New_York, got %q", got)
 	}
 
-	if got := userTimezoneLocation(badUser); got != time.UTC {
-		t.Fatalf("expected UTC fallback for invalid user timezone, got %v", got)
+	if got := c.GetUserTimezone("unknown-id"); got != "" {
+		t.Fatalf("expected empty timezone for unknown user, got %q", got)
+	}
+}
+
+func TestGetUserRawCustomStatusAndExpiry(t *testing.T) {
+	c := New("", "", "", "", "")
+
+	future := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	past := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+
+	c.UpdateUser(&model.User{
+		Id:       "u-active",
+		Username: "alice",
+		Props: model.StringMap{
+			"customStatus": `{"emoji":"palm_tree","text":"On vacation","duration":"date_and_time","expires_at":"` + future.Format(time.RFC3339) + `"}`,
+		},
+	})
+
+	cs, exp, ok := c.GetUserRawCustomStatus("u-active")
+	if !ok || cs.Emoji != "palm_tree" || cs.Text != "On vacation" || !exp.Equal(future) {
+		t.Fatalf("unexpected active custom status: cs=%+v exp=%v ok=%v", cs, exp, ok)
 	}
 
-	// Verify concurrent safety under -race.
-	var wg sync.WaitGroup
-
-	for range 16 {
-		wg.Go(func() {
-			for range 100 {
-				_, _ = loadLocationCached("America/New_York")
-				_ = userTimezoneLocation(u)
-			}
-		})
+	if !c.HasUserCustomStatus("u-active") {
+		t.Fatal("expected HasUserCustomStatus to be true")
 	}
 
-	wg.Wait()
+	// Expired custom status returns false via pure UTC comparison.
+	c.UpdateUser(&model.User{
+		Id:       "u-expired",
+		Username: "bob",
+		Props: model.StringMap{
+			"customStatus": `{"emoji":"coffee","text":"Break","duration":"thirty_minutes","expires_at":"` + past.Format(time.RFC3339) + `"}`,
+		},
+	})
+
+	if _, _, ok = c.GetUserRawCustomStatus("u-expired"); ok {
+		t.Fatal("expected expired custom status to return false")
+	}
+
+	if c.HasUserCustomStatus("u-expired") {
+		t.Fatal("expected HasUserCustomStatus to be false for expired status")
+	}
+
+	// Clearing via UserUpdated with nil Props clears cached custom status.
+	c.applyUserCacheUpdate(model.WebsocketEventUserUpdated, "", "", &model.User{Id: "u-active", Username: "alice", Props: nil}, true)
+
+	if c.HasUserCustomStatus("u-active") {
+		t.Fatal("expected custom status to be cleared after nil Props UserUpdated")
+	}
 }
 
 func TestUpdateUsersFromJSONBatchedAndCallbackUnlocked(t *testing.T) {
@@ -129,7 +122,7 @@ func TestUpdateUsersFromJSONBatchedAndCallbackUnlocked(t *testing.T) {
 			"username": "user" + strconv.Itoa(i),
 			"roles":    "system_user",
 			"props": map[string]string{
-				"customStatus": "",
+				"customStatus": `{"emoji":"palm_tree","text":"Away","duration":"dont_clear"}`,
 			},
 			"timezone": map[string]string{
 				"useAutomaticTimezone": "true",
@@ -168,59 +161,9 @@ func TestUpdateUsersFromJSONBatchedAndCallbackUnlocked(t *testing.T) {
 	if got := c.GetUserCount(); got != total {
 		t.Fatalf("expected %d cached users, got %d", total, got)
 	}
-}
 
-func TestApplyUserCacheUpdateCustomStatusTransitions(t *testing.T) {
-	c := New("", "", "", "", "")
-	c.User = &model.User{
-		Id:       "me-id",
-		Username: "me",
-		Timezone: model.StringMap{
-			"useAutomaticTimezone": "true",
-			"automaticTimezone":    "Australia/Sydney",
-		},
-	}
-
-	u := &model.User{
-		Id:       "u-status",
-		Username: "alice",
-		Props: model.StringMap{
-			"customStatus": `{"emoji":"palm_tree","text":"On vacation","duration":"dont_clear"}`,
-		},
-	}
-
-	cached := c.UpdateUser(u)
-	c.applyUserCacheUpdate(model.WebsocketEventUserUpdated, "", "", cached, true)
-
-	if got := c.GetUserCustomStatus("u-status"); !strings.Contains(got, "On vacation") {
-		t.Fatalf("expected custom status to be set, got %q", got)
-	}
-
-	// Clearing via nil Props still clears tracked custom status.
-	cleared := &model.User{Id: "u-status", Username: "alice", Props: nil}
-	c.applyUserCacheUpdate(model.WebsocketEventUserUpdated, "", "", cleared, true)
-
-	if got := c.GetUserCustomStatus("u-status"); got != "" {
-		t.Fatalf("expected custom status to be cleared, got %q", got)
-	}
-}
-
-func BenchmarkUserTimezoneLocationCached(b *testing.B) {
-	u := &model.User{
-		Timezone: model.StringMap{
-			"useAutomaticTimezone": "true",
-			"automaticTimezone":    "Australia/Sydney",
-		},
-	}
-
-	// Warm cache.
-	_ = userTimezoneLocation(u)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = userTimezoneLocation(u)
+	if !c.HasUserCustomStatus("u0") {
+		t.Fatal("expected lazy raw custom status to resolve after batched load")
 	}
 }
 
@@ -247,7 +190,7 @@ func BenchmarkUpdateUsersFromJSON200(b *testing.B) {
 			"id":       "u" + strconv.Itoa(i),
 			"username": "user" + strconv.Itoa(i),
 			"roles":    "system_user",
-			"props":    map[string]string{"customStatus": ""},
+			"props":    map[string]string{"customStatus": `{"emoji":"palm_tree","text":"On vacation","duration":"dont_clear"}`},
 			"timezone": map[string]string{
 				"useAutomaticTimezone": "true",
 				"automaticTimezone":    "Australia/Sydney",
@@ -264,7 +207,6 @@ func BenchmarkUpdateUsersFromJSON200(b *testing.B) {
 
 	data := buf.Bytes()
 
-	// Warm existing users + timezone cache to benchmark steady-state channel sync updates.
 	_, err := c.updateUsersFromJSON(bytes.NewReader(data), nil)
 	if err != nil {
 		b.Fatal(err)
