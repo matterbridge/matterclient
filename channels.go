@@ -476,7 +476,6 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 
 		return name, teamID, true
 	}
-
 	m.Users.mu.RUnlock()
 
 	if !exists || ch == nil {
