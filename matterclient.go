@@ -2694,12 +2694,16 @@ func (m *Client) maintainUsersCache(ctx context.Context, event *model.WebSocketE
 			teamID = event.GetBroadcast().TeamId
 		}
 
-		var u *model.User
+		var (
+			u              *model.User
+			alreadyUpdated bool
+		)
 
 		if userVal, ok := event.GetData()["user"]; ok { //nolint:nestif
 			switch v := userVal.(type) {
 			case *model.User:
 				u = m.UpdateUser(v)
+				alreadyUpdated = true
 			case string:
 				if v != "" {
 					var summary UserSummary
@@ -2707,6 +2711,7 @@ func (m *Client) maintainUsersCache(ctx context.Context, event *model.WebSocketE
 					err := json.Unmarshal([]byte(v), &summary)
 					if err == nil {
 						u = m.UpdateUserSummary(&summary)
+						alreadyUpdated = true
 					}
 				}
 			case map[string]any:
@@ -2717,6 +2722,7 @@ func (m *Client) maintainUsersCache(ctx context.Context, event *model.WebSocketE
 					err = json.Unmarshal(b, &summary)
 					if err == nil {
 						u = m.UpdateUserSummary(&summary)
+						alreadyUpdated = true
 					}
 				}
 			}
@@ -2728,7 +2734,7 @@ func (m *Client) maintainUsersCache(ctx context.Context, event *model.WebSocketE
 			if u == nil {
 				go func() {
 					if fetched := m.GetUser(ctx, userID); fetched != nil && fetched.Id != "" {
-						m.applyUserCacheUpdate(eventType, teamID, channelID, fetched)
+						m.applyUserCacheUpdate(eventType, teamID, channelID, fetched, true)
 					}
 				}()
 
@@ -2740,7 +2746,7 @@ func (m *Client) maintainUsersCache(ctx context.Context, event *model.WebSocketE
 			break
 		}
 
-		m.applyUserCacheUpdate(eventType, teamID, channelID, u)
+		m.applyUserCacheUpdate(eventType, teamID, channelID, u, alreadyUpdated)
 
 	case model.WebsocketEventLeaveTeam:
 		userID, _ := event.GetData()["user_id"].(string)
@@ -3021,7 +3027,7 @@ func broadcastChannelID(event *model.WebSocketEvent) string {
 	return ""
 }
 
-func (m *Client) applyUserCacheUpdate(eventType model.WebsocketEventType, teamID, channelID string, u *model.User) {
+func (m *Client) applyUserCacheUpdate(eventType model.WebsocketEventType, teamID, channelID string, u *model.User, alreadyUpdated bool) {
 	if eventType == model.WebsocketEventUserAdded {
 		if channelID != "" {
 			m.UpdateChannelUsersCache(channelID, u)
@@ -3031,24 +3037,31 @@ func (m *Client) applyUserCacheUpdate(eventType model.WebsocketEventType, teamID
 		// Handles NewUser, UserUpdated, and AddedToTeam
 		if teamID != "" {
 			m.UpdateTeamUsersCache(teamID, u)
-		} else if eventType == model.WebsocketEventUserUpdated {
+
+			alreadyUpdated = true
+		} else if eventType == model.WebsocketEventUserUpdated && !alreadyUpdated {
 			m.UpdateUser(u)
+
+			alreadyUpdated = true
 		}
 	}
 
-	// Custom Status processing (UserUpdated only)
-	if eventType == model.WebsocketEventUserUpdated {
+	// Custom Status processing (UserUpdated only). Skip when UpdateUser already
+	// applied non-nil u.Props inside updateUserLocked.
+	if eventType == model.WebsocketEventUserUpdated && (!alreadyUpdated || u.Props == nil) {
 		m.Users.mu.RLock()
 		_, tracked := m.Users.customStatuses[u.Id]
 		m.Users.mu.RUnlock()
 
 		if tracked {
+			rawStatus := u.Props["customStatus"]
+
 			var tzLoc *time.Location
-			if m.User != nil {
-				tzLoc = m.User.GetTimezoneLocation()
+			if hasCustomStatusJSON(rawStatus) && m.User != nil {
+				tzLoc = userTimezoneLocation(m.User)
 			}
 
-			m.Users.SetUserCustomStatus(u.Id, u.Props["customStatus"], tzLoc)
+			m.Users.SetUserCustomStatus(u.Id, rawStatus, tzLoc)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -641,12 +642,70 @@ func (m *Client) GetUserLocalTime(userID string) string {
 		return ""
 	}
 
-	loc, err := time.LoadLocation(tz)
+	loc, err := loadLocationCached(tz)
 	if err != nil {
 		return ""
 	}
 
 	return time.Now().In(loc).Format("15:04")
+}
+
+// maxCachedLocations bounds the number of IANA timezones cached by loadLocationCached.
+const maxCachedLocations = 512
+
+var (
+	tzLocMu    sync.RWMutex
+	tzLocCache = make(map[string]*time.Location, 64)
+)
+
+// loadLocationCached caches successful time.LoadLocation lookups by IANA name so
+// user and custom-status updates do not re-read /usr/share/zoneinfo from disk.
+// Invalid names are not cached and the map is bounded to maxCachedLocations.
+func loadLocationCached(name string) (*time.Location, error) {
+	switch name {
+	case "", "UTC":
+		return time.UTC, nil
+	case "Local":
+		return time.Local, nil
+	}
+
+	tzLocMu.RLock()
+
+	loc, ok := tzLocCache[name]
+
+	tzLocMu.RUnlock()
+
+	if ok {
+		return loc, nil
+	}
+
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, err
+	}
+
+	tzLocMu.Lock()
+	if len(tzLocCache) < maxCachedLocations {
+		tzLocCache[name] = loc
+	}
+	tzLocMu.Unlock()
+
+	return loc, nil
+}
+
+// userTimezoneLocation mirrors (*model.User).GetTimezoneLocation using the
+// in-memory location cache, falling back to time.UTC when unset or invalid.
+func userTimezoneLocation(u *model.User) *time.Location {
+	if u == nil {
+		return nil
+	}
+
+	loc, err := loadLocationCached(u.GetPreferredTimezone())
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+
+	return loc
 }
 
 func (m *Client) GetUserName(ctx context.Context, userID string) string {
@@ -729,6 +788,10 @@ func (c *UsersCache) SetUserCustomStatus(userID string, rawJSON string, tzLoc ..
 	c.setUserCustomStatusLocked(userID, rawJSON, tzLoc...)
 }
 
+func hasCustomStatusJSON(rawJSON string) bool {
+	return rawJSON != "" && rawJSON != "{}" && rawJSON != "null"
+}
+
 // setUserCustomStatusLocked parses and sets the custom status for a user.
 // The users cache must be locked.
 //
@@ -744,7 +807,7 @@ func (c *UsersCache) setUserCustomStatusLocked(userID string, rawJSON string, tz
 		c.customStatusExpiresAt = make(map[string]int64, 1000)
 	}
 
-	if rawJSON == "" || rawJSON == "{}" || rawJSON == "null" {
+	if !hasCustomStatusJSON(rawJSON) {
 		c.customStatuses[userID] = ""
 		delete(c.customStatusExpiresAt, userID)
 
@@ -829,7 +892,7 @@ func (c *UsersCache) setUserCustomStatusLocked(userID string, rawJSON string, tz
 
 	if targetUser := c.users[userID]; targetUser != nil && len(targetUser.Timezone) > 0 {
 		if targetUser.Timezone["automaticTimezone"] != "" || targetUser.Timezone["manualTimezone"] != "" {
-			userLoc = targetUser.GetTimezoneLocation()
+			userLoc = userTimezoneLocation(targetUser)
 		}
 	}
 
@@ -862,8 +925,8 @@ func (m *Client) syncUserCustomStatusLocked(userID string) string {
 
 	var tzLoc *time.Location
 
-	if m.User != nil {
-		tzLoc = m.User.GetTimezoneLocation()
+	if hasCustomStatusJSON(rawJSON) && m.User != nil {
+		tzLoc = userTimezoneLocation(m.User)
 	}
 
 	m.Users.setUserCustomStatusLocked(userID, rawJSON, tzLoc)
@@ -976,19 +1039,59 @@ func (m *Client) UpdateUsers(ctx context.Context) error {
 	return nil
 }
 
+// userUpdateBatchSize bounds how many decoded users updateUsersFromJSON applies
+// per UsersCache write-lock acquisition while keeping JSON/network I/O lock-free.
+const userUpdateBatchSize = 64
+
 // updateUsersFromJSON caches the users in the JSON array r as they are decoded, instead of decoding the whole page
 // into a slice first, and returns the number of users in the array. fn, if not nil, is called with every cached user.
 func (m *Client) updateUsersFromJSON(r io.Reader, fn func(*model.User)) (int, error) {
-	return decodeJSONArray(r, func(u *userSummaryJSON) {
+	batch := make([]userSummaryJSON, 0, userUpdateBatchSize)
+
+	var out []*model.User
+	if fn != nil {
+		out = make([]*model.User, 0, userUpdateBatchSize)
+	}
+
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+
 		m.Users.mu.Lock()
-		u.UserSummary.Timezone = m.Users.timezoneFromJSON(u.Timezone)
-		cachedUser := m.UpdateUserSummary(&u.UserSummary, true)
+		for i := range batch {
+			batch[i].UserSummary.Timezone = m.Users.timezoneFromJSON(batch[i].Timezone)
+
+			cachedUser := m.UpdateUserSummary(&batch[i].UserSummary, true)
+			if fn != nil {
+				out = append(out, cachedUser)
+			}
+		}
 		m.Users.mu.Unlock()
 
+		clear(batch)
+		batch = batch[:0]
+
 		if fn != nil {
-			fn(cachedUser)
+			for _, cachedUser := range out {
+				fn(cachedUser)
+			}
+
+			clear(out)
+			out = out[:0]
+		}
+	}
+
+	count, err := decodeJSONArray(r, func(u *userSummaryJSON) {
+		batch = append(batch, *u)
+		if len(batch) >= userUpdateBatchSize {
+			flush()
 		}
 	})
+
+	flush()
+
+	return count, err
 }
 
 func (m *Client) UpdateUserNick(ctx context.Context, nick string) error {
@@ -1300,7 +1403,7 @@ func (m *Client) updateUserLocked(id string, updateAt int64, deleteAt int64, use
 			var tzLoc *time.Location
 
 			if m.User != nil {
-				tzLoc = m.User.GetTimezoneLocation()
+				tzLoc = userTimezoneLocation(m.User)
 			}
 
 			m.Users.setUserCustomStatusLocked(id, props["customStatus"], tzLoc)
@@ -1371,13 +1474,15 @@ func (m *Client) updateUserLocked(id string, updateAt int64, deleteAt int64, use
 	if props != nil {
 		cachedUser.Props = props
 
+		rawStatus := props["customStatus"]
+
 		var tzLoc *time.Location
 
-		if m.User != nil {
-			tzLoc = m.User.GetTimezoneLocation()
+		if hasCustomStatusJSON(rawStatus) && m.User != nil {
+			tzLoc = userTimezoneLocation(m.User)
 		}
 
-		m.Users.setUserCustomStatusLocked(id, props["customStatus"], tzLoc)
+		m.Users.setUserCustomStatusLocked(id, rawStatus, tzLoc)
 	}
 
 	return cachedUser
