@@ -477,6 +477,8 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 		return name, teamID, true
 	}
 
+	isDirect := exists && ch != nil && ch.Type == model.ChannelTypeDirect
+
 	m.Users.mu.RUnlock()
 
 	if !exists || ch == nil {
@@ -484,14 +486,22 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 		if ch == nil {
 			return "", "", false
 		}
+
+		// Cold miss: fetch myID before re-acquiring Users.mu to preserve lock order
+		// without reading ch.Type unlocked.
+		isDirect = true
 	}
 
 	var myID string
-	if ch.Type == model.ChannelTypeDirect {
+	if isDirect {
 		myID = m.currentUserID()
 	}
 
 	m.Users.mu.RLock()
+	if cur := m.Users.channelData[channelID]; cur != nil {
+		ch = cur
+	}
+
 	name := m.getNormalisedName(ch)
 	unresolved := m.channelNameUnresolvedLocked(ch, name, myID)
 	chID := ch.Id
