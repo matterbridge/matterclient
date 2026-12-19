@@ -458,11 +458,7 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 
 	ch, exists := m.Users.channelData[channelID]
 	if exists && ch != nil && ch.Type != model.ChannelTypeDirect {
-		name := m.getNormalisedName(ch)
-		unresolved := m.channelNameUnresolvedLocked(ch, name, "")
-		chID := ch.Id
-		chType := ch.Type
-		teamID := ch.TeamId
+		name, teamID, chID, unresolved := m.channelNameAndTeamLocked(ch, "")
 
 		m.Users.mu.RUnlock()
 
@@ -470,14 +466,8 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 			m.healChannelName(ctx, chID)
 		}
 
-		if chType == model.ChannelTypeGroup {
-			return name, "G", true
-		}
-
 		return name, teamID, true
 	}
-
-	isDirect := exists && ch != nil && ch.Type == model.ChannelTypeDirect
 
 	m.Users.mu.RUnlock()
 
@@ -486,27 +476,19 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 		if ch == nil {
 			return "", "", false
 		}
-
-		// Cold miss: fetch myID before re-acquiring Users.mu to preserve lock order
-		// without reading ch.Type unlocked.
-		isDirect = true
 	}
 
-	var myID string
-	if isDirect {
-		myID = m.currentUserID()
-	}
+	// Either a cached direct channel or a cold miss; fetch myID before
+	// re-acquiring Users.mu to preserve lock order without reading ch.Type unlocked.
+	myID := m.currentUserID()
 
 	m.Users.mu.RLock()
+
 	if cur := m.Users.channelData[channelID]; cur != nil {
 		ch = cur
 	}
 
-	name := m.getNormalisedName(ch)
-	unresolved := m.channelNameUnresolvedLocked(ch, name, myID)
-	chID := ch.Id
-	chType := ch.Type
-	teamID := ch.TeamId
+	name, teamID, chID, unresolved := m.channelNameAndTeamLocked(ch, myID)
 
 	m.Users.mu.RUnlock()
 
@@ -514,14 +496,23 @@ func (m *Client) GetChannelNameAndTeam(ctx context.Context, channelID string) (s
 		m.healChannelName(ctx, chID)
 	}
 
-	switch chType {
+	return name, teamID, true
+}
+
+func (m *Client) channelNameAndTeamLocked(ch *model.Channel, myID string) (string, string, string, bool) {
+	name := m.getNormalisedName(ch)
+	unresolved := m.channelNameUnresolvedLocked(ch, name, myID)
+
+	teamID := ch.TeamId
+
+	switch ch.Type {
 	case model.ChannelTypeGroup:
-		return name, "G", true
+		teamID = "G"
 	case model.ChannelTypeDirect:
-		return name, "", true
-	default:
-		return name, teamID, true
+		teamID = ""
 	}
+
+	return name, teamID, ch.Id, unresolved
 }
 
 func (m *Client) GetChannelName(ctx context.Context, channelID string) string {
