@@ -2776,7 +2776,7 @@ func (m *Client) maintainUsersCache(ctx context.Context, msg *Message) {
 			if u == nil {
 				go func() {
 					if fetched := m.GetUser(ctx, userID); fetched != nil && fetched.Id != "" {
-						m.applyUserCacheUpdate(eventType, teamID, channelID, fetched, true, false, 0)
+						m.applyUserCacheUpdateWithProps(eventType, teamID, channelID, fetched, true, false, 0)
 					}
 				}()
 
@@ -2788,7 +2788,7 @@ func (m *Client) maintainUsersCache(ctx context.Context, msg *Message) {
 			break
 		}
 
-		m.applyUserCacheUpdate(eventType, teamID, channelID, u, alreadyUpdated, clearProps, incomingUpdateAt)
+		m.applyUserCacheUpdateWithProps(eventType, teamID, channelID, u, alreadyUpdated, clearProps, incomingUpdateAt)
 
 	case model.WebsocketEventLeaveTeam:
 		userID, _ := event.GetData()["user_id"].(string)
@@ -3061,7 +3061,19 @@ func broadcastChannelID(event *model.WebSocketEvent) string {
 	return ""
 }
 
-func (m *Client) applyUserCacheUpdate(eventType model.WebsocketEventType, teamID, channelID string, u *model.User, alreadyUpdated, clearProps bool, incomingUpdateAt int64) {
+func (m *Client) applyUserCacheUpdate(eventType model.WebsocketEventType, teamID, channelID string, u *model.User, alreadyUpdated bool) {
+	m.applyUserCacheUpdateWithProps(
+		eventType,
+		teamID,
+		channelID,
+		u,
+		alreadyUpdated,
+		eventType == model.WebsocketEventUserUpdated && u.Props == nil,
+		u.UpdateAt,
+	)
+}
+
+func (m *Client) applyUserCacheUpdateWithProps(eventType model.WebsocketEventType, teamID, channelID string, u *model.User, alreadyUpdated, clearProps bool, incomingUpdateAt int64) {
 	if eventType == model.WebsocketEventUserAdded {
 		if channelID != "" {
 			m.UpdateChannelUsersCache(channelID, u)
