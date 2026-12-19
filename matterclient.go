@@ -339,7 +339,7 @@ func New(login string, pass string, team string, server string, mfatoken string)
 
 // Login tries to connect the client with the loging details with which it was initialized.
 //
-//nolint:funlen,gocyclo
+//nolint:funlen,gocyclo,gocognit
 func (m *Client) Login(ctx context.Context) error {
 	// check if this is a first connect or a reconnection
 	// A retained websocket means a reconnect, even when an in-place redial left WsConnected false.
