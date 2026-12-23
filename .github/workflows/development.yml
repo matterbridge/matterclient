@@ -3,27 +3,85 @@ on:
   push:
     branches:
       - 'master'
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yaml'
+      - '.github/workflows/development.yml'
   pull_request:
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      lint: ${{ steps.filter.outputs.lint }}
+    steps:
+      - name: Check changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "lint=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          count=$(grep -c . <<< "$files" || true)
+          if [ "$count" -ge 3000 ] || grep -Eq '(\.go$|^go\.(mod|sum)$|^\.golangci\.yaml$|^\.github/workflows/development\.yml$)' <<< "$files"; then
+            echo "lint=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "lint=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: golangci-lint
+    needs: changes
+    if: "!cancelled()"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          # Fetch full history so the linter can accurately diff the PR base
-          fetch-depth: 0
+      - name: Skip golangci-lint
+        if: >-
+          github.event_name == 'pull_request' &&
+          needs.changes.outputs.lint == 'false'
+        run: echo "No Go, dependency, or linter config changes; skipping golangci-lint."
 
-      # Run on Pull Requests (diffs against the target branch)
-      - name: Run golangci-lint (PR)
-        if: github.event_name == 'pull_request'
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
+      - name: Checkout code
+        if: >-
+          github.event_name == 'push' ||
+          needs.changes.outputs.lint == 'true' ||
+          needs.changes.result == 'failure'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      # Run on Pushes (standard run)
-      - name: Run golangci-lint (Push)
-        if: github.event_name == 'push'
+      - name: Install Go
+        id: go
+        if: >-
+          github.event_name == 'push' ||
+          needs.changes.outputs.lint == 'true' ||
+          needs.changes.result == 'failure'
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.27'
+          cache: false
+
+      - name: Cache Go build
+        if: >-
+          github.event_name == 'push' ||
+          needs.changes.outputs.lint == 'true' ||
+          needs.changes.result == 'failure'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-build-lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+
+      - name: Run golangci-lint
+        if: >-
+          github.event_name == 'push' ||
+          needs.changes.outputs.lint == 'true' ||
+          needs.changes.result == 'failure'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
