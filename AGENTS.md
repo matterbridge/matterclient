@@ -34,6 +34,7 @@
 
 - **Restrict file access to this repository:** Only read, inspect, or modify artifacts, files, and data within the checked-out source code directory. Do **not** access files outside the repository unless explicitly approved by the user, except for temporary storage of artifacts, files, and data fetched from remote sources (e.g., scratch/artifact directories).
 - **Avoid doomed sandbox commands:** If you already know a command will fail due to sandbox restrictions (e.g., network access, external paths, or restricted binaries), do not run it just to confirm the failure—request permission upfront (or ask the user to run it) to avoid wasted tool loops and token usage.
+- **Use built-in file tools instead of `sed`/`awk`/`perl`:** Do **not** use `sed`, `awk`, or `perl` via the terminal to read or edit files. Always use the built-in file reading and editing tools instead.
 
 ## Idioms, Networking & Performance
 
