@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestHTTP2TransportAndWSDialerHardening(t *testing.T) {
+func TestHTTP2TransportHardening(t *testing.T) {
 	c := New("user", "pass", "team", "chat.example.com", "")
 	c.Timeout = 14
 	c.SkipTLSVerify = true
@@ -35,6 +35,12 @@ func TestHTTP2TransportAndWSDialerHardening(t *testing.T) {
 	if tr.DialContext == nil {
 		t.Fatal("expected custom DialContext with TCP keepalive")
 	}
+}
+
+func TestWSDialerHardening(t *testing.T) {
+	c := New("user", "pass", "team", "chat.example.com", "")
+	c.Timeout = 14
+	c.SkipTLSVerify = true
 
 	wsDialer := c.wsDialer()
 	if wsDialer.Proxy == nil {
@@ -45,8 +51,9 @@ func TestHTTP2TransportAndWSDialerHardening(t *testing.T) {
 		t.Fatal("expected WebSocket dialer NetDialContext with TCP keepalive")
 	}
 
-	if wsDialer.HandshakeTimeout != 14*time.Second {
-		t.Fatalf("HandshakeTimeout = %s, want 14s", wsDialer.HandshakeTimeout)
+	// Small Timeout preserves the 45s WebSocket HandshakeTimeout floor so slow servers do not fail upgrades prematurely.
+	if wsDialer.HandshakeTimeout != defaultWSHandshakeTime {
+		t.Fatalf("HandshakeTimeout = %s, want %s", wsDialer.HandshakeTimeout, defaultWSHandshakeTime)
 	}
 
 	if wsDialer.TLSClientConfig == nil || !wsDialer.TLSClientConfig.InsecureSkipVerify {
@@ -55,6 +62,12 @@ func TestHTTP2TransportAndWSDialerHardening(t *testing.T) {
 
 	if !slices.Equal(wsDialer.TLSClientConfig.NextProtos, []string{"http/1.1"}) {
 		t.Fatalf("NextProtos = %v, want [http/1.1]", wsDialer.TLSClientConfig.NextProtos)
+	}
+
+	// Larger Timeout (>45s) extends HandshakeTimeout accordingly.
+	c.Timeout = 60
+	if got := c.wsDialer().HandshakeTimeout; got != 60*time.Second {
+		t.Fatalf("extended HandshakeTimeout = %s, want 60s", got)
 	}
 
 	// Default Timeout == 0 preserves 45s WebSocket HandshakeTimeout.
