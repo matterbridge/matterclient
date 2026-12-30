@@ -350,12 +350,32 @@ func TestCloseLocalPreservesLifecycleFlagsAcrossLoginAndReconnect(t *testing.T) 
 			c4.sessionExpired.Load(), c4.loggedOut.Load())
 	}
 
-	// Reconnect racing with CloseLocal when m.Ctx == nil exits promptly without looping.
-	c5 := newPart1TestClient(t, srv.URL)
+	// Reconnect racing with CloseLocal mid-Login when m.Ctx == nil exits promptly
+	// without entering the 10-second retry backoff.
+	var (
+		c5             *Client
+		loginAttempted atomic.Bool
+	)
+
+	midLoginSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(model.HeaderVersionId, "11.7.7")
+		w.Header().Set("Content-Type", "application/json")
+
+		if strings.HasSuffix(r.URL.Path, "/users/logout") {
+			loginAttempted.Store(true)
+			c5.CloseLocal()
+
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+
+			return
+		}
+
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(midLoginSrv.Close)
+
+	c5 = newPart1TestClient(t, midLoginSrv.URL)
 	c5.Ctx = nil
-	c5.OnWsDisconnect = func(error) {
-		c5.CloseLocal()
-	}
 
 	done := make(chan struct{})
 
@@ -368,11 +388,16 @@ func TestCloseLocalPreservesLifecycleFlagsAcrossLoginAndReconnect(t *testing.T) 
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("Reconnect did not exit promptly after CloseLocal with nil Ctx")
+		t.Fatal("Reconnect did not exit promptly after mid-Login CloseLocal with nil Ctx")
 	}
 
-	if !c5.loggedOut.Load() {
-		t.Fatal("expected loggedOut=true after Reconnect aborted by CloseLocal")
+	if !loginAttempted.Load() {
+		t.Fatal("expected Reconnect to enter Login before CloseLocal aborted it")
+	}
+
+	if !c5.loggedOut.Load() || !c5.isWsQuit() {
+		t.Fatalf("expected loggedOut=true and WsQuit=true after mid-Login CloseLocal, got loggedOut=%v wsQuit=%v",
+			c5.loggedOut.Load(), c5.isWsQuit())
 	}
 }
 

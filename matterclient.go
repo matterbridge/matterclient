@@ -2520,9 +2520,11 @@ func (m *Client) reconnectLogout(ctx context.Context) {
 
 	// Always reset WsQuit so the subsequent Login() doesn't instantly abort,
 	// unless the session expired or an external Logout() ran concurrently.
+	m.wsMu.Lock()
 	if !m.sessionExpired.Load() && !m.loggedOut.Load() {
-		m.setWsQuit(false)
+		m.WsQuit = false
 	}
+	m.wsMu.Unlock()
 
 	if err != nil {
 		m.logger.Debugf("reconnectLogout encountered error during teardown: %v", err)

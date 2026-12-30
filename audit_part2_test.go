@@ -770,6 +770,18 @@ func TestDoCheckAliveHandlesBackwardClockJump(t *testing.T) {
 		t.Fatalf("expected lastWsActivity re-anchored out of the future, got %d", reanchored)
 	}
 
+	// Half-open connected socket (no pong received after re-anchoring) trips the 45s silence check.
+	c.lastWsActivity.Store(time.Now().Add(-50 * time.Second).Unix())
+
+	err = c.doCheckAlive(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "websocket silent") {
+		t.Fatalf("expected websocket silent error after aging past 45s without pong, got %v", err)
+	}
+
+	if httpPingCalls.Load() != 1 {
+		t.Fatalf("expected 1 fallback HTTP GetPing call for silent socket, got %d", httpPingCalls.Load())
+	}
+
 	// Disconnected socket on a backward clock jump falls through to HTTP GetPing and returns error.
 	c.wsMu.Lock()
 	c.WsConnected = false
@@ -781,8 +793,8 @@ func TestDoCheckAliveHandlesBackwardClockJump(t *testing.T) {
 		t.Fatal("expected doCheckAlive to fail when WS is disconnected during backward clock jump")
 	}
 
-	if httpPingCalls.Load() != 1 {
-		t.Fatalf("expected 1 fallback HTTP GetPing call, got %d", httpPingCalls.Load())
+	if httpPingCalls.Load() != 2 {
+		t.Fatalf("expected 2 fallback HTTP GetPing calls total, got %d", httpPingCalls.Load())
 	}
 }
 
