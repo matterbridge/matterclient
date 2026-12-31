@@ -141,3 +141,14 @@ func TestNewAPIv4ClientWiresAPIStatsAndConcurrentReads(t *testing.T) {
 		t.Fatalf("unexpected concurrent APIStats: %+v", got)
 	}
 }
+
+func TestAPIStatsSubMillisecondAccumulation(t *testing.T) {
+	var counters apiStatsCounters
+	for range 5 {
+		counters.recordHTTP(400*time.Microsecond, &http.Response{StatusCode: http.StatusOK}, nil)
+	}
+
+	if got := counters.snapshot(); got.Calls != 5 || got.TotalMs != 2 {
+		t.Fatalf("sub-millisecond snapshot = %+v, want Calls=5 TotalMs=2", got)
+	}
+}
