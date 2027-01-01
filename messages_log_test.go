@@ -114,3 +114,45 @@ func TestMatterclientAPILogsOmitSensitiveContent(t *testing.T) {
 		}
 	}
 }
+
+func TestAPILogWarnEmitsSingleTransportLinePerRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/api/v4/users/u-1":
+			_, _ = w.Write([]byte(`{"id":"u-1","username":"alice"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	var apiBuf bytes.Buffer
+
+	mc := New(testUsername, "pass", "team", strings.TrimPrefix(srv.URL, "http://"), "")
+	mc.NoTLS = true
+	mc.rootAPILogger.SetOutput(&apiBuf)
+	mc.SetLogAPICalls("warn")
+	mc.Client = mc.newAPIv4Client(false)
+
+	user := mc.GetUser(t.Context(), "u-1")
+	if user == nil || user.Username != "alice" {
+		t.Fatalf("unexpected user result: %+v", user)
+	}
+
+	out := strings.TrimSpace(apiBuf.String())
+	lines := strings.Split(out, "\n")
+
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly 1 API log line at warn level, got %d:\n%s", len(lines), out)
+	}
+
+	if !strings.Contains(lines[0], "GET /api/v4/users/u-1: 200") {
+		t.Fatalf("expected transport HTTP log line, got %q", lines[0])
+	}
+
+	if strings.Contains(out, "GetUser: UserID:") {
+		t.Fatalf("expected per-method debug log to stay hidden at warn level:\n%s", out)
+	}
+}

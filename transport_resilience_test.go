@@ -526,6 +526,14 @@ func TestWsReceiverRoutineReconnectClassification(t *testing.T) {
 		t.Fatalf("expected abnormal close logged at error, got %q", abruptLogs)
 	}
 
+	if strings.Contains(abruptLogs, "&model.AppError{") {
+		t.Fatalf("expected human-readable websocket close error without raw struct dump, got %q", abruptLogs)
+	}
+
+	if !strings.Contains(abruptLogs, "websocket closed:") {
+		t.Fatalf("expected websocket closed prefix in error log, got %q", abruptLogs)
+	}
+
 	suspendLogs, suspendErr := runWsReceiverCloseTest(t, websocket.CloseGoingAway, true)
 	if errors.Is(suspendErr, ErrRoutineReconnect) {
 		t.Fatalf("suspend-closed socket must not be classified as ErrRoutineReconnect, got %v", suspendErr)
@@ -535,7 +543,136 @@ func TestWsReceiverRoutineReconnectClassification(t *testing.T) {
 		t.Fatalf("expected suspend-closed socket logged at error, got %q", suspendLogs)
 	}
 
+	if strings.Contains(suspendLogs, "&model.AppError{") {
+		t.Fatalf("expected human-readable suspend close error without raw struct dump, got %q", suspendLogs)
+	}
+
 	if wrapRoutineWSCloseError(nil) != nil {
 		t.Fatal("expected nil error to remain nil")
 	}
+}
+
+func TestCheckAliveSkipsFallbackPingDuringReconnect(t *testing.T) {
+	var pingHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v4/system/ping" {
+			pingHits.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	newClient := func() (*Client, *model.WebSocketClient) {
+		c := New(testUsername, "pass", "team", strings.TrimPrefix(srv.URL, "http://"), "")
+		c.NoTLS = true
+		c.Client = model.NewAPIv4Client(srv.URL)
+		ws := &model.WebSocketClient{}
+		c.WsClient = ws
+		c.WsConnected = true
+		c.connectedAt.Store(time.Now().Add(-time.Hour).Unix())
+		c.lastWsActivity.Store(time.Now().Add(-2 * time.Minute).Unix())
+
+		return c, ws
+	}
+
+	cases := []struct {
+		name  string
+		setup func(*Client, *model.WebSocketClient)
+	}{
+		{
+			name:  "suspendClosedWs marked",
+			setup: func(c *Client, ws *model.WebSocketClient) { c.suspendClosedWs = ws },
+		},
+		{
+			name:  "wsReconnecting active",
+			setup: func(c *Client, _ *model.WebSocketClient) { c.wsReconnecting.Store(1) },
+		},
+		{
+			name:  "reconnectBusy active",
+			setup: func(c *Client, _ *model.WebSocketClient) { c.reconnectBusy.Store(true) },
+		},
+		{
+			name:  "WsConnected false",
+			setup: func(c *Client, _ *model.WebSocketClient) { c.WsConnected = false },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pingHits.Store(0)
+
+			c, ws := newClient()
+			tc.setup(c, ws)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			tickCh := make(chan time.Time, 1)
+			aliveCh := make(chan bool, 1)
+			done := make(chan struct{})
+
+			go func() {
+				defer close(done)
+
+				c.checkAliveLoop(ctx, tickCh, time.Millisecond, aliveCh)
+			}()
+
+			tickCh <- time.Now()
+			// Send a second tick so the first tick is guaranteed to have been processed before cancel.
+			tickCh <- time.Now()
+
+			cancel()
+			<-done
+
+			if got := pingHits.Load(); got != 0 {
+				t.Fatalf("expected 0 fallback HTTP pings while %s, got %d", tc.name, got)
+			}
+
+			select {
+			case alive := <-aliveCh:
+				t.Fatalf("expected no aliveChan report while %s, got %v", tc.name, alive)
+			default:
+			}
+		})
+	}
+
+	t.Run("connected silent socket still runs fallback HTTP ping", func(t *testing.T) {
+		pingHits.Store(0)
+
+		c, _ := newClient()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		tickCh := make(chan time.Time, 1)
+		aliveCh := make(chan bool, 1)
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			c.checkAliveLoop(ctx, tickCh, time.Millisecond, aliveCh)
+		}()
+
+		tickCh <- time.Now()
+
+		select {
+		case alive := <-aliveCh:
+			if alive {
+				t.Fatal("expected alive=false for failed fallback HTTP ping")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for alive check report")
+		}
+
+		cancel()
+		<-done
+
+		if got := pingHits.Load(); got != 3 {
+			t.Fatalf("expected 3 fallback HTTP ping attempts for silent connected socket, got %d", got)
+		}
+	})
 }
