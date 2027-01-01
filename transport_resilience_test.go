@@ -432,88 +432,38 @@ func TestServerAliveReportsHTTP2OnReusedTLSConn(t *testing.T) {
 	}
 }
 
-func TestWsReceiverRoutineReconnectClassification(t *testing.T) {
-	for _, code := range []int{websocket.CloseGoingAway, websocket.CloseServiceRestart} {
-		c := New("alice", "pass", "team", "chat.example.com", "")
-		ws := &model.WebSocketClient{
-			EventChannel:       make(chan *model.WebSocketEvent),
-			ResponseChannel:    make(chan *model.WebSocketResponse),
-			PingTimeoutChannel: make(chan bool),
-			ListenError: model.NewAppError(
-				"NewWebSocketClient",
-				"model.websocket_client.connect_fail.app_error",
-				nil,
-				"",
-				http.StatusInternalServerError,
-			).Wrap(&websocket.CloseError{Code: code, Text: "server restarting"}),
-		}
-
-		c.wsMu.Lock()
-		c.WsClient = ws
-		c.WsConnected = true
-		c.wsMu.Unlock()
-
-		ctx, cancel := context.WithCancel(t.Context())
-		discCh := make(chan error, 1)
-
-		c.OnWsDisconnect = func(err error) {
-			discCh <- err
-
-			cancel()
-		}
-
-		done := make(chan struct{})
-
-		go func() {
-			defer close(done)
-
-			c.WsReceiver(ctx)
-		}()
-
-		close(ws.EventChannel)
-
-		select {
-		case discErr := <-discCh:
-			if !errors.Is(discErr, ErrRoutineReconnect) {
-				t.Fatalf("close code %d: expected ErrRoutineReconnect, got %v", code, discErr)
-			}
-
-			closeErr, ok := errors.AsType[*websocket.CloseError](discErr)
-			if !ok || closeErr.Code != code {
-				t.Fatalf("close code %d: expected wrapped *websocket.CloseError, got %v", code, discErr)
-			}
-		case <-time.After(2 * time.Second):
-			cancel()
-			t.Fatalf("close code %d: timed out waiting for OnWsDisconnect", code)
-		}
-
-		<-done
-	}
-
-	// Abnormal closures and suspend-closed sockets must not be tagged routine.
-	abrupt := model.NewAppError("ws", "ws.err", nil, "", http.StatusInternalServerError).
-		Wrap(&websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: "unexpected EOF"})
-	if errors.Is(wrapRoutineWSCloseError(abrupt), ErrRoutineReconnect) {
-		t.Fatal("CloseAbnormalClosure must not be classified as ErrRoutineReconnect")
-	}
-
-	if wrapRoutineWSCloseError(nil) != nil {
-		t.Fatal("expected nil error to remain nil")
-	}
+func runWsReceiverCloseTest(t *testing.T, closeCode int, suspendClosed bool) (string, error) {
+	t.Helper()
 
 	c := New("alice", "pass", "team", "chat.example.com", "")
+
+	var logBuf bytes.Buffer
+
+	l := logrus.New()
+	l.SetOutput(&logBuf)
+	l.SetLevel(logrus.DebugLevel)
+	c.logger = logrus.NewEntry(l)
+
 	ws := &model.WebSocketClient{
 		EventChannel:       make(chan *model.WebSocketEvent),
 		ResponseChannel:    make(chan *model.WebSocketResponse),
 		PingTimeoutChannel: make(chan bool),
-		ListenError: model.NewAppError("ws", "ws.err", nil, "", http.StatusInternalServerError).
-			Wrap(&websocket.CloseError{Code: websocket.CloseGoingAway, Text: "going away"}),
+		ListenError: model.NewAppError(
+			"NewWebSocketClient",
+			"model.websocket_client.connect_fail.app_error",
+			nil,
+			"",
+			http.StatusInternalServerError,
+		).Wrap(&websocket.CloseError{Code: closeCode, Text: "server closing"}),
 	}
 
 	c.wsMu.Lock()
 	c.WsClient = ws
 	c.WsConnected = true
-	c.suspendClosedWs = ws
+
+	if suspendClosed {
+		c.suspendClosedWs = ws
+	}
 	c.wsMu.Unlock()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -535,15 +485,57 @@ func TestWsReceiverRoutineReconnectClassification(t *testing.T) {
 
 	close(ws.EventChannel)
 
+	var discErr error
+
 	select {
-	case discErr := <-discCh:
-		if errors.Is(discErr, ErrRoutineReconnect) {
-			t.Fatalf("suspend-closed socket must not be classified as ErrRoutineReconnect, got %v", discErr)
-		}
+	case discErr = <-discCh:
 	case <-time.After(2 * time.Second):
 		cancel()
-		t.Fatal("timed out waiting for OnWsDisconnect on suspend-closed socket")
+		t.Fatalf("close code %d: timed out waiting for OnWsDisconnect", closeCode)
 	}
 
 	<-done
+
+	return logBuf.String(), discErr
+}
+
+func TestWsReceiverRoutineReconnectClassification(t *testing.T) {
+	for _, code := range []int{websocket.CloseGoingAway, websocket.CloseServiceRestart} {
+		logs, discErr := runWsReceiverCloseTest(t, code, false)
+		if !errors.Is(discErr, ErrRoutineReconnect) {
+			t.Fatalf("close code %d: expected ErrRoutineReconnect, got %v", code, discErr)
+		}
+
+		closeErr, ok := errors.AsType[*websocket.CloseError](discErr)
+		if !ok || closeErr.Code != code {
+			t.Fatalf("close code %d: expected wrapped *websocket.CloseError, got %v", code, discErr)
+		}
+
+		if !strings.Contains(logs, "level=debug") || strings.Contains(logs, "level=error") {
+			t.Fatalf("close code %d: expected routine close logged at debug (not error), got %q", code, logs)
+		}
+	}
+
+	// Abnormal closures and suspend-closed sockets must not be tagged routine and remain error-logged.
+	abruptLogs, abruptErr := runWsReceiverCloseTest(t, websocket.CloseAbnormalClosure, false)
+	if errors.Is(abruptErr, ErrRoutineReconnect) {
+		t.Fatalf("CloseAbnormalClosure must not be classified as ErrRoutineReconnect, got %v", abruptErr)
+	}
+
+	if !strings.Contains(abruptLogs, "level=error") {
+		t.Fatalf("expected abnormal close logged at error, got %q", abruptLogs)
+	}
+
+	suspendLogs, suspendErr := runWsReceiverCloseTest(t, websocket.CloseGoingAway, true)
+	if errors.Is(suspendErr, ErrRoutineReconnect) {
+		t.Fatalf("suspend-closed socket must not be classified as ErrRoutineReconnect, got %v", suspendErr)
+	}
+
+	if !strings.Contains(suspendLogs, "level=error") {
+		t.Fatalf("expected suspend-closed socket logged at error, got %q", suspendLogs)
+	}
+
+	if wrapRoutineWSCloseError(nil) != nil {
+		t.Fatal("expected nil error to remain nil")
+	}
 }
