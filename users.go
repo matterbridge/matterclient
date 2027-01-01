@@ -793,7 +793,7 @@ func (c *UsersCache) RecordUserActivity(userID string) {
 func (m *Client) SearchUsers(ctx context.Context, search *model.UserSearch) ([]*model.User, error) {
 	retryCount := 0
 	for {
-		m.apiLogger.Warnf("SearchUsers: Term: %s #%d", search.Term, retryCount)
+		m.apiLogger.Warnf("SearchUsers: term_len=%d #%d", len(search.Term), retryCount)
 
 		users, resp, err := m.Client.SearchUsers(ctx, search)
 		if err == nil {
@@ -807,7 +807,7 @@ func (m *Client) SearchUsers(ctx context.Context, search *model.UserSearch) ([]*
 			continue
 		}
 
-		m.logger.Errorf("SearchUsers failed for %s: %v", search.Term, err)
+		m.logger.Errorf("SearchUsers failed (term_len=%d): %v", len(search.Term), err)
 
 		return nil, err
 	}
