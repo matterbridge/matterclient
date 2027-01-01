@@ -468,7 +468,7 @@ func (m *Client) GetPostsSince(ctx context.Context, channelID string, time int64
 func (m *Client) GetPublicLink(ctx context.Context, filename string) string {
 	retryCount := 0
 	for {
-		m.apiLogger.Infof("GetPublicLink: FileID: %s #%d", filename, retryCount)
+		m.apiLogger.Debugf("GetPublicLink: FileID: %s #%d", filename, retryCount)
 
 		res, resp, err := m.Client.GetFileLink(ctx, filename)
 		if err == nil {

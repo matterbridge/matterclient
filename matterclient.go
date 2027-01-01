@@ -1175,7 +1175,7 @@ func (m *Client) serverAlive(ctx context.Context, b *backoff.Backoff) error {
 		}
 
 		// bogus call to get the serverversion
-		m.apiLogger.Infof("serverAlive: Logout check #%d", retryCount)
+		m.apiLogger.Debugf("serverAlive: Logout check #%d", retryCount)
 
 		resp, err := probeClient.Logout(traceCtx)
 
@@ -1623,7 +1623,7 @@ func (m *Client) attemptLogin(ctx context.Context, firstConnection bool) (*model
 	case m.MFAToken != "":
 		if !firstConnection {
 			if tok := m.currentAuthToken(); tok != "" {
-				m.apiLogger.Info("doLogin: validate existing MFA session via GetMe")
+				m.apiLogger.Debug("doLogin: validate existing MFA session via GetMe")
 
 				loginClient.AuthType = model.HeaderBearer
 				loginClient.AuthToken = tok
@@ -1633,10 +1633,10 @@ func (m *Client) attemptLogin(ctx context.Context, firstConnection bool) (*model
 			}
 		}
 
-		m.apiLogger.Info("doLogin: LoginWithMFA")
+		m.apiLogger.Debug("doLogin: LoginWithMFA")
 		user, resp, err = loginClient.LoginWithMFA(ctx, m.Credentials.Login, m.Pass, m.MFAToken)
 	default:
-		m.apiLogger.Info("doLogin: Login")
+		m.apiLogger.Debug("doLogin: Login")
 		user, resp, err = loginClient.Login(ctx, m.Credentials.Login, m.Pass)
 	}
 
@@ -1724,7 +1724,7 @@ func (m *Client) doLoginTokenWithClient(ctx context.Context, client *model.Clien
 		m.logger.Debugf("%s with personal token", logmsg)
 	}
 
-	m.apiLogger.Info("doLoginToken: GetMe")
+	m.apiLogger.Debug("doLoginToken: GetMe")
 
 	user, resp, err = client.GetMe(ctx, "")
 	if err != nil {
@@ -2321,7 +2321,7 @@ func (m *Client) doCheckAlive(ctx context.Context) (err error) {
 	}
 
 	m.logger.Tracef("websocket has been quiet (last event %v ago; up %s), falling back to HTTP GetPing", timeSinceActivity.Round(time.Second), uptime)
-	m.apiLogger.Info("doCheckAlive: GetPing")
+	m.apiLogger.Debug("doCheckAlive: GetPing")
 
 	_, _, err = m.Client.GetPing(ctx)
 	if err != nil {
@@ -2428,6 +2428,10 @@ func (m *Client) checkConnection(ctx context.Context) {
 	aliveChan := make(chan bool)
 	go m.checkAlive(ctx, aliveChan)
 
+	m.checkConnectionLoop(ctx, aliveChan, time.Second*10)
+}
+
+func (m *Client) checkConnectionLoop(ctx context.Context, aliveChan <-chan bool, recoveryDelay time.Duration) {
 	for {
 		select {
 		case alive := <-aliveChan:
@@ -2440,7 +2444,7 @@ func (m *Client) checkConnection(ctx context.Context) {
 				m.logger.Debug("checkConnection: ctx.Done() triggered during reconnect wait, exiting")
 
 				return
-			case <-time.After(time.Second * 10):
+			case <-time.After(recoveryDelay):
 			}
 
 			if m.isReconnectInProgress() {
@@ -2740,7 +2744,7 @@ func (m *Client) invalidateServerSession(ctx context.Context) {
 	// actually log out via an ephemeral Client4 so m.Client.AuthToken is not mutated concurrently.
 	m.logger.Debug("running m.Client.Logout")
 
-	m.apiLogger.Info("Logout")
+	m.apiLogger.Debug("Logout")
 
 	tok := m.currentAuthToken()
 	if tok == "" {
@@ -2860,7 +2864,7 @@ func (m *Client) reauthSession(ctx context.Context) error {
 }
 
 func (m *Client) reauthAttempt(ctx context.Context) (*model.Response, error) {
-	m.apiLogger.Info("reauthSession: Login")
+	m.apiLogger.Debug("reauthSession: Login")
 
 	loginClient := m.newAPIv4Client(false)
 	defer loginClient.HTTPClient.CloseIdleConnections()
@@ -3029,7 +3033,7 @@ func (m *Client) HttpPing(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	m.apiLogger.Infof("HttpPing: GetPing: %s", status)
+	m.apiLogger.Debugf("HttpPing: GetPing: %s", status)
 
 	return status, nil
 }

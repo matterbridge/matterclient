@@ -1823,7 +1823,7 @@ func (m *Client) UpdateLastViewed(ctx context.Context, channelID string) error {
 
 	retryCount := 0
 	for {
-		m.apiLogger.Infof("UpdateLastViewed: Channel: %s (%s), User: %s (%s) #%d", channelName, channelID, userName, userID, retryCount)
+		m.apiLogger.Debugf("UpdateLastViewed: Channel: %s (%s), User: %s (%s) #%d", channelName, channelID, userName, userID, retryCount)
 
 		_, resp, err := m.Client.ViewChannel(ctx, userID, view)
 		if err == nil {
