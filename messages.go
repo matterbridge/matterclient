@@ -37,7 +37,7 @@ func (m *Client) CreatePost(ctx context.Context, post *model.Post) (*model.Post,
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("CreatePost: User: %s (%s), Channel: %s (%s) #%d", userName, post.UserId, channelName, post.ChannelId, retryCount)
+		m.apiLogger.Debugf("CreatePost: User: %s (%s), Channel: %s (%s) #%d", m.redactUser(userName), post.UserId, m.redactChannelName(post.ChannelId, channelName), post.ChannelId, retryCount)
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -89,7 +89,7 @@ func (m *Client) DeleteMessage(ctx context.Context, postID string) error {
 			continue
 		}
 
-		m.logger.Errorf("DeleteMessage failed for %s: %v", postID, err)
+		m.logger.Errorf("DeleteMessage failed for %s: %v", postID, m.redactErr(err))
 
 		return err
 	}
@@ -118,7 +118,7 @@ func (m *Client) EditMessage(ctx context.Context, postID string, text string) (s
 			continue
 		}
 
-		m.logger.Errorf("EditMessage failed for %s: %v", postID, err)
+		m.logger.Errorf("EditMessage failed for %s: %v", postID, m.redactErr(err))
 
 		return "", err
 	}
@@ -141,7 +141,7 @@ func (m *Client) GetFileInfo(ctx context.Context, fileID string) (*model.FileInf
 			continue
 		}
 
-		m.logger.Errorf("GetFileInfo failed for %s: %v", fileID, err)
+		m.logger.Errorf("GetFileInfo failed for %s: %v", fileID, m.redactErr(err))
 
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func (m *Client) GetPost(ctx context.Context, postID string) (*model.Post, error
 			continue
 		}
 
-		m.logger.Errorf("GetPost failed for %s: %v", postID, err)
+		m.logger.Errorf("GetPost failed for %s: %v", postID, m.redactErr(err))
 
 		return nil, err
 	}
@@ -313,7 +313,7 @@ func (m *Client) GetPosts(ctx context.Context, channelID string, limit int) *mod
 	perPage := min(limit, batchSize)
 
 	for fetched < limit {
-		m.apiLogger.Debugf("GetPosts: Channel: %s (%s), Page: %d, PerPage: %d #%d", channelName, channelID, idx, perPage, retryCount)
+		m.apiLogger.Debugf("GetPosts: Channel: %s (%s), Page: %d, PerPage: %d #%d", m.redactChannelName(channelID, channelName), channelID, idx, perPage, retryCount)
 
 		res, resp, err := m.Client.GetPostsForChannel(ctx, channelID, idx, perPage, "", false, false)
 		if err != nil {
@@ -323,7 +323,7 @@ func (m *Client) GetPosts(ctx context.Context, channelID string, limit int) *mod
 				continue
 			}
 
-			m.logger.Errorf("GetPostsForChannel failed for %s (%s) at page %d: %v", channelName, channelID, idx, err)
+			m.logger.Errorf("GetPostsForChannel failed for %s (%s) at page %d: %v", m.redactChannelName(channelID, channelName), channelID, idx, m.redactErr(err))
 
 			return nil
 		}
@@ -406,7 +406,7 @@ func (m *Client) GetPostThread(ctx context.Context, postID string) *model.PostLi
 			continue
 		}
 
-		m.logger.Errorf("GetPostThread failed for %s: %v", postID, err)
+		m.logger.Errorf("GetPostThread failed for %s: %v", postID, m.redactErr(err))
 
 		return nil
 	}
@@ -436,7 +436,7 @@ func (m *Client) GetPostsSince(ctx context.Context, channelID string, time int64
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("GetPostsSince: Channel: %s (%s), Since: %d #%d", channelName, channelID, time, retryCount)
+		m.apiLogger.Debugf("GetPostsSince: Channel: %s (%s), Since: %d #%d", m.redactChannelName(channelID, channelName), channelID, time, retryCount)
 
 		res, resp, err := m.Client.GetPostsSince(ctx, channelID, time, false)
 		if err == nil {
@@ -459,7 +459,7 @@ func (m *Client) GetPostsSince(ctx context.Context, channelID string, time int64
 			continue
 		}
 
-		m.logger.Errorf("GetPostsSince failed for %s (%s): %v", channelName, channelID, err)
+		m.logger.Errorf("GetPostsSince failed for %s (%s): %v", m.redactChannelName(channelID, channelName), channelID, m.redactErr(err))
 
 		return nil
 	}
@@ -521,7 +521,7 @@ func (m *Client) PatchPost(ctx context.Context, postID string, patch *model.Post
 			continue
 		}
 
-		m.logger.Errorf("PatchPost failed for %s: %v", postID, err)
+		m.logger.Errorf("PatchPost failed for %s: %v", postID, m.redactErr(err))
 
 		return nil, err
 	}
@@ -539,7 +539,7 @@ func (m *Client) PostMessage(ctx context.Context, channelID string, text string,
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("PostMessage: Channel: %s (%s), RootID: %s #%d", channelName, channelID, rootID, retryCount)
+		m.apiLogger.Debugf("PostMessage: Channel: %s (%s), RootID: %s #%d", m.redactChannelName(channelID, channelName), channelID, rootID, retryCount)
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -556,7 +556,7 @@ func (m *Client) PostMessage(ctx context.Context, channelID string, text string,
 			continue
 		}
 
-		m.logger.Errorf("PostMessage failed for %s (%s) %s: %v", channelName, channelID, rootID, err)
+		m.logger.Errorf("PostMessage failed for %s (%s) %s: %v", m.redactChannelName(channelID, channelName), channelID, rootID, m.redactErr(err))
 
 		return "", err
 	}
@@ -575,7 +575,7 @@ func (m *Client) PostMessageWithFiles(ctx context.Context, channelID string, tex
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("PostMessageWithFiles: Channel: %s (%s), RootID %s #%d", channelName, channelID, rootID, retryCount)
+		m.apiLogger.Debugf("PostMessageWithFiles: Channel: %s (%s), RootID %s #%d", m.redactChannelName(channelID, channelName), channelID, rootID, retryCount)
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -592,7 +592,7 @@ func (m *Client) PostMessageWithFiles(ctx context.Context, channelID string, tex
 			continue
 		}
 
-		m.logger.Errorf("PostMessageWithFiles failed for %s (%s) %s: %v", channelName, channelID, rootID, err)
+		m.logger.Errorf("PostMessageWithFiles failed for %s (%s) %s: %v", m.redactChannelName(channelID, channelName), channelID, rootID, m.redactErr(err))
 
 		return "", err
 	}
@@ -648,7 +648,7 @@ func (m *Client) SendDirectMessageProps(ctx context.Context, toUserID string, ms
 
 	dchannel, err := m.CreateDirectChannel(ctx, userID, toUserID)
 	if err != nil {
-		m.logger.Errorf("CreateDirectChannel to %s failed: %v", toUserID, err)
+		m.logger.Errorf("CreateDirectChannel to %s failed: %v", toUserID, m.redactErr(err))
 		return err
 	}
 
@@ -667,7 +667,7 @@ func (m *Client) SendDirectMessageProps(ctx context.Context, toUserID string, ms
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("SendDirectMessageProps: CreatePost: User: %s (%s), Channel: %s (%s) #%d", userName, post.UserId, channelName, post.ChannelId, retryCount)
+		m.apiLogger.Debugf("SendDirectMessageProps: CreatePost: User: %s (%s), Channel: %s (%s) #%d", m.redactUser(userName), post.UserId, m.redactChannelName(post.ChannelId, channelName), post.ChannelId, retryCount)
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -684,7 +684,7 @@ func (m *Client) SendDirectMessageProps(ctx context.Context, toUserID string, ms
 			continue
 		}
 
-		m.logger.Errorf("CreatePost failed for channel %s: %v", post.ChannelId, err)
+		m.logger.Errorf("CreatePost failed for channel %s: %v", post.ChannelId, m.redactErr(err))
 
 		return err
 	}
@@ -707,7 +707,7 @@ func (m *Client) SaveReaction(ctx context.Context, reaction *model.Reaction) (*m
 			continue
 		}
 
-		m.logger.Errorf("SaveReaction failed for %s: %v", reaction.PostId, err)
+		m.logger.Errorf("SaveReaction failed for %s: %v", reaction.PostId, m.redactErr(err))
 
 		return nil, err
 	}
@@ -730,7 +730,7 @@ func (m *Client) DeleteReaction(ctx context.Context, reaction *model.Reaction) e
 			continue
 		}
 
-		m.logger.Errorf("DeleteReaction failed for %s: %v", reaction.PostId, err)
+		m.logger.Errorf("DeleteReaction failed for %s: %v", reaction.PostId, m.redactErr(err))
 
 		return err
 	}
@@ -741,7 +741,7 @@ func (m *Client) UploadFile(ctx context.Context, data []byte, channelID string, 
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("UploadFile: Channel: %s (%s), size=%dB #%d", channelName, channelID, len(data), retryCount)
+		m.apiLogger.Debugf("UploadFile: Channel: %s (%s), size=%dB #%d", m.redactChannelName(channelID, channelName), channelID, len(data), retryCount)
 
 		f, resp, err := m.Client.UploadFile(ctx, data, channelID, filename)
 		if err == nil && f != nil && len(f.FileInfos) > 0 {
@@ -759,7 +759,7 @@ func (m *Client) UploadFile(ctx context.Context, data []byte, channelID string, 
 			continue
 		}
 
-		m.logger.Errorf("UploadFile failed for channel %s (%s): %v", channelName, channelID, err)
+		m.logger.Errorf("UploadFile failed for channel %s (%s): %v", m.redactChannelName(channelID, channelName), channelID, m.redactErr(err))
 
 		return "", err
 	}
@@ -780,7 +780,7 @@ func (m *Client) parseActionPost(ctx context.Context, rmsg *Message) {
 
 		err := json.Unmarshal([]byte(postStr), data)
 		if err != nil {
-			m.logger.Errorf("failed to unmarshal post: %v", err)
+			m.logger.Errorf("failed to unmarshal post: %v", m.redactErr(err))
 			return
 		}
 	} else {
@@ -850,7 +850,7 @@ func (m *Client) parseMessage(ctx context.Context, rmsg *Message) {
 	case "group_added":
 		err := m.UpdateChannels(ctx)
 		if err != nil {
-			m.logger.Errorf("failed to update channels: %#v", err)
+			m.logger.Errorf("failed to update channels: %v", m.redactErr(err))
 		}
 	}
 }
