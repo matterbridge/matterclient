@@ -42,8 +42,11 @@ func (m *Client) CreateChannel(ctx context.Context, teamID string, channelName s
 	}
 
 	retryCount := 0
+
 	for {
-		m.apiLogger.Debugf("CreateChannel: CreateChannel for %s #%d", m.redactTeam(channelName), retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("CreateChannel: CreateChannel for %s #%d", m.redactTeam(channelName), retryCount)
+		}
 
 		mmchannel, resp, err := m.Client.CreateChannel(ctx, channelReq)
 		if err == nil {
@@ -421,7 +424,9 @@ func (m *Client) getChannelIDTeam(ctx context.Context, name string, teamID strin
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("getChannelIDTeam: DoAPIGet: query %s #%d", redactAPIPath(m.redactLevel(), query), retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("getChannelIDTeam: DoAPIGet: query %s #%d", redactAPIPath(m.redactLevel(), query), retryCount)
+		}
 
 		resp, err := m.Client.DoAPIGet(ctx, query, "")
 		if err == nil {
@@ -716,7 +721,9 @@ func (m *Client) fetchUserWithName(ctx context.Context, userID string) {
 
 	user, _, err := m.Client.GetUser(ctx, userID, "")
 	if err != nil {
-		m.logger.Debugf("fetching user %s for channel name failed: %v", userID, m.redactErr(err))
+		if m.debugEnabled() {
+			m.logger.Debugf("fetching user %s for channel name failed: %v", userID, m.redactErr(err))
+		}
 
 		return
 	}
@@ -897,7 +904,7 @@ func (m *Client) GetChannelUsers(ctx context.Context, channelID string) ([]*mode
 		}
 
 		query := "/users?in_channel=" + channelID + "&page=" + strconv.Itoa(idx) + "&per_page=" + strconv.Itoa(batchSize)
-		m.apiLogger.Debugf("GetChannelUsers: DoAPIGet: %s: query %s #%d", m.redactChannelName(channelID, channelName), query, retryCount)
+		m.logAPIDebugChannelQuery("GetChannelUsers", channelID, channelName, query, retryCount)
 
 		resp, err := m.Client.DoAPIGet(ctx, query, "")
 		if err != nil {
@@ -1019,7 +1026,7 @@ func (m *Client) GetLastViewedAt(ctx context.Context, channelID string) int64 {
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("GetLastViewedAt: Channel %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		m.logAPIDebugChannelUser("GetLastViewedAt", channelID, channelName, userID, userName, retryCount)
 
 		res, resp, err := m.Client.GetChannelMember(ctx, channelID, userID, "")
 		if err == nil {
@@ -1110,9 +1117,12 @@ func (m *Client) JoinChannel(ctx context.Context, channelID string) error {
 	_, joined := m.Users.joinedChannels[channelID]
 	m.Users.mu.RUnlock()
 
-	channelName := m.GetCachedChannelName(channelID)
 	if joined {
-		m.logger.Debugf("Not joining %s (%s) already joined.", m.redactChannelName(channelID, channelName), channelID)
+		if m.debugEnabled() {
+			channelName := m.GetCachedChannelName(channelID)
+			m.logger.Debugf("Not joining %s (%s) already joined.", m.redactChannelName(channelID, channelName), channelID)
+		}
+
 		return nil
 	}
 
@@ -1121,7 +1131,10 @@ func (m *Client) JoinChannel(ctx context.Context, channelID string) error {
 		return errUserProfileNotLoaded
 	}
 
-	m.logger.Debugf("Joining %s (%s)", m.redactChannelName(channelID, channelName), channelID)
+	if m.debugEnabled() {
+		channelName := m.GetCachedChannelName(channelID)
+		m.logger.Debugf("Joining %s (%s)", m.redactChannelName(channelID, channelName), channelID)
+	}
 
 	_, err := m.AddChannelMember(ctx, channelID, userID)
 	if err == nil {
@@ -1141,7 +1154,9 @@ func (m *Client) AddChannelMember(ctx context.Context, channelID, userID string)
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("AddChannelMember: Channel: %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("AddChannelMember: Channel: %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		}
 
 		member, resp, err := m.Client.AddChannelMember(ctx, channelID, userID)
 		if err == nil {
@@ -1179,7 +1194,9 @@ func (m *Client) RemoveUserFromChannel(ctx context.Context, channelID, userID st
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("RemoveUserFromChannel: Channel: %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("RemoveUserFromChannel: Channel: %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		}
 
 		resp, err := m.Client.RemoveUserFromChannel(ctx, channelID, userID)
 		if err == nil {
@@ -1215,7 +1232,9 @@ func (m *Client) PatchChannel(ctx context.Context, channelID string, patch *mode
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("PatchChannel: Channel: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("PatchChannel: Channel: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, retryCount)
+		}
 
 		channel, resp, err := m.Client.PatchChannel(ctx, channelID, patch)
 		if err == nil {
@@ -1747,13 +1766,17 @@ func (m *Client) UpdateChannels(ctx context.Context) error {
 
 func (m *Client) UpdateChannelHeader(ctx context.Context, channelID string, header string) {
 	channel := &model.Channel{Id: channelID, Header: header}
-	m.logger.Debugf("updating channelheader %#v, %#v", channelID, m.redactContent(header))
+	if m.debugEnabled() {
+		m.logger.Debugf("updating channelheader %#v, %#v", channelID, m.redactContent(header))
+	}
 
 	channelName := m.GetCachedChannelName(channelID)
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("UpdateChannelHeader: Channel: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("UpdateChannelHeader: Channel: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, retryCount)
+		}
 
 		_, resp, err := m.Client.UpdateChannel(ctx, channel)
 		if err == nil {
@@ -1819,13 +1842,18 @@ func (m *Client) UpdateLastViewed(ctx context.Context, channelID string) error {
 	channelName := m.GetCachedChannelName(channelID)
 	userName := m.GetCachedUserName(userID)
 
-	m.logger.Debugf("posting lastview %s %#v", m.redactChannelName(channelID, channelName), channelID)
+	if m.debugEnabled() {
+		m.logger.Debugf("posting lastview %s %#v", m.redactChannelName(channelID, channelName), channelID)
+	}
 
 	view := &model.ChannelView{ChannelId: channelID}
 
 	retryCount := 0
+
 	for {
-		m.apiLogger.Debugf("UpdateLastViewed: Channel: %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("UpdateLastViewed: Channel: %s (%s), User: %s (%s) #%d", m.redactChannelName(channelID, channelName), channelID, m.redactUser(userName), userID, retryCount)
+		}
 
 		_, resp, err := m.Client.ViewChannel(ctx, userID, view)
 		if err == nil {

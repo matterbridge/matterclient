@@ -3,9 +3,14 @@ package matterclient
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -287,4 +292,229 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func TestMatterclientSanitizeRequestErrorDirectAndWrapped(t *testing.T) {
+	sentinel := errors.New("auth sentinel")
+
+	cleanErr := &url.Error{Op: "Get", URL: "https://chat.example.com/api/v4/posts", Err: sentinel}
+
+	gotClean := sanitizeRequestError(cleanErr)
+	if gotClean != cleanErr {
+		t.Fatalf("clean *url.Error should be returned unchanged, got %v", gotClean)
+	}
+
+	dirtyURL := "https://" + "alice:tokval" + "@chat.example.com/api/v4/posts?token=secret#frag"
+	dirtyDirect := &url.Error{Op: "Get", URL: dirtyURL, Err: sentinel}
+
+	sanitizedDirect := sanitizeRequestError(dirtyDirect)
+	assertNoLeakedURLParts(t, sanitizedDirect.Error(), "tokval", "secret", "frag")
+
+	if !errors.Is(sanitizedDirect, sentinel) {
+		t.Fatalf("direct *url.Error lost inner sentinel")
+	}
+
+	wrapped := fmt.Errorf("fetch posts (%w): %w", sentinel, dirtyDirect)
+
+	sanitizedWrapped := sanitizeRequestError(wrapped)
+	if !strings.Contains(sanitizedWrapped.Error(), "fetch posts") {
+		t.Fatalf("wrapped error lost outer context: %s", sanitizedWrapped.Error())
+	}
+
+	assertNoLeakedURLParts(t, sanitizedWrapped.Error(), "tokval", "secret", "frag")
+
+	if !errors.Is(sanitizedWrapped, sentinel) {
+		t.Fatalf("wrapped error lost sentinel via Unwrap")
+	}
+
+	gotOff := redactErrValue(redactLevelOff, dirtyDirect)
+	assertNoLeakedURLParts(t, gotOff.Error(), "tokval", "secret", "frag")
+}
+
+func TestMatterclientSanitizeRequestErrorJoin(t *testing.T) {
+	e1 := &url.Error{Op: "Get", URL: "https://chat.example.com/api?k=1", Err: errors.New("first")}
+	e2 := &url.Error{Op: "Get", URL: "https://chat.example.com/api?k=1&m=2", Err: errors.New("second")}
+	joined := errors.Join(e1, e2)
+
+	sanitizedJoined := sanitizeRequestError(joined)
+	assertNoLeakedURLParts(t, sanitizedJoined.Error(), "k=1", "m=2")
+
+	if !strings.Contains(sanitizedJoined.Error(), "first") || !strings.Contains(sanitizedJoined.Error(), "second") {
+		t.Fatalf("joined error dropped sibling error: %s", sanitizedJoined.Error())
+	}
+}
+
+func assertNoLeakedURLParts(t *testing.T, msg string, forbidden ...string) {
+	for _, s := range forbidden {
+		if strings.Contains(msg, s) {
+			t.Fatalf("sanitized error leaked %q: %s", s, msg)
+		}
+	}
+}
+
+func TestMatterclientRedactAPIPathEscapedSlashesAndEmoji(t *testing.T) {
+	const (
+		escapedChan  = "secret%2Fproj"
+		escapedEmoji = "custom%2Femoji"
+	)
+
+	// Verify EscapedPath() keeps %2F inside one segment so tails after %2F never leak.
+	u, err := url.Parse("https://chat.example.com/channels/name/sub/api/v4/teams/t1/channels/name/" + escapedChan + "/members")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+
+	got := redactAPIPath(redactLevelAll, u.EscapedPath())
+	if strings.Contains(got, "secret") || strings.Contains(got, "proj") || strings.Contains(got, "sub") {
+		t.Fatalf("EscapedPath leaked segment or repeated prefix: %s", got)
+	}
+
+	if !strings.HasSuffix(got, "/channels/name/[redacted]/members") {
+		t.Fatalf("unexpected redacted path: %s", got)
+	}
+
+	emojiPath := "/api/v4/emoji/name/" + escapedEmoji
+	if gotEmoji := redactAPIPath(redactLevelContent, emojiPath); gotEmoji != "/api/v4/emoji/name/[redacted]" {
+		t.Fatalf("emoji path not redacted at content: %s", gotEmoji)
+	}
+
+	// Nil-logger transport must never panic.
+	tr := &timedTransport{
+		base:       roundTripFunc(func(_ *http.Request) (*http.Response, error) { return &http.Response{StatusCode: http.StatusOK}, nil }),
+		logger:     nil,
+		redactLogs: &atomic.Int32{},
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://chat.example.com/api/v4/posts", nil)
+
+	resp, rtErr := tr.RoundTrip(req)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+
+	if rtErr != nil {
+		t.Fatalf("nil-logger RoundTrip failed: %v", rtErr)
+	}
+}
+
+func TestMatterclientRedactionAllocations(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping allocation assertions in short mode")
+	}
+
+	mc := New(testUsername, "pass", "team", "localhost", "")
+	mc.rootAPILogger.SetOutput(io.Discard)
+	mc.rootAPILogger.SetLevel(logrus.ErrorLevel)
+	mc.SetRedactMessageLogs("all")
+
+	okResp := &http.Response{StatusCode: http.StatusOK}
+	tr := &timedTransport{
+		base:       roundTripFunc(func(_ *http.Request) (*http.Response, error) { return okResp, nil }),
+		logger:     mc.apiLogger,
+		redactLogs: &mc.redactLogs,
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://chat.example.com/api/v4/teams/t1/channels/name/secret-chan", nil)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		resp, _ := tr.RoundTrip(req)
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("disabled timedTransport.RoundTrip allocated %.1f times, want 0", allocs)
+	}
+
+	errResp := errors.New("boom")
+	trErr := &timedTransport{
+		base:       roundTripFunc(func(_ *http.Request) (*http.Response, error) { return nil, errResp }),
+		logger:     mc.apiLogger,
+		redactLogs: &mc.redactLogs,
+	}
+
+	// Only &timedError{...} (1 alloc) is expected on error return; logging path adds 0.
+	allocs = testing.AllocsPerRun(100, func() {
+		resp, _ := trErr.RoundTrip(req)
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+	})
+	if allocs > 1 {
+		t.Fatalf("disabled timedTransport.RoundTrip(err) allocated %.1f times, want <= 1", allocs)
+	}
+
+	allocs = testing.AllocsPerRun(100, func() {
+		_ = redactPayloadBytes(123456)
+	})
+	if allocs > 1 {
+		t.Fatalf("redactPayloadBytes allocated %.1f times, want <= 1", allocs)
+	}
+
+	allocs = testing.AllocsPerRun(100, func() {
+		_ = sanitizeURLString("https://chat.example.com/api/v4/posts?token=abc")
+	})
+	if allocs != 0 {
+		t.Fatalf("sanitizeURLString(query) allocated %.1f times, want 0", allocs)
+	}
+
+	cleanErr := &url.Error{Op: "Get", URL: "https://chat.example.com/api/v4/posts", Err: errResp}
+
+	allocs = testing.AllocsPerRun(100, func() {
+		_ = sanitizeRequestError(cleanErr)
+	})
+	if allocs != 0 {
+		t.Fatalf("sanitizeRequestError(clean) allocated %.1f times, want 0", allocs)
+	}
+
+	allocs = testing.AllocsPerRun(100, func() {
+		_ = redactAPIPath(redactLevelAll, "/api/v4/posts/p1")
+	})
+	if allocs != 0 {
+		t.Fatalf("redactAPIPath(unmatched) allocated %.1f times, want 0", allocs)
+	}
+}
+
+func TestMatterclientSetRedactMessageLogsConcurrent(t *testing.T) {
+	mc := New(testUsername, "pass", "team", "localhost", "")
+	mc.rootLogger.SetOutput(io.Discard)
+	mc.rootLogger.SetLevel(logrus.DebugLevel)
+	mc.rootAPILogger.SetOutput(io.Discard)
+	mc.rootAPILogger.SetLevel(logrus.WarnLevel)
+
+	okResp := &http.Response{StatusCode: http.StatusOK}
+	tr := &timedTransport{
+		base:       roundTripFunc(func(_ *http.Request) (*http.Response, error) { return okResp, nil }),
+		logger:     mc.apiLogger,
+		redactLogs: &mc.redactLogs,
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://chat.example.com/api/v4/users/username/alice", nil)
+	ev := model.NewWebSocketEvent(model.WebsocketEventPosted, "t1", "ch1", "u1", nil, "")
+	ev.Add("user", `{"id":"u1","username":"alice"}`)
+
+	levels := []string{"off", "content", "users", "all"}
+
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+
+		go func(id int) {
+			defer wg.Done()
+
+			for i := range 100 {
+				mc.SetRedactMessageLogs(levels[(id+i)%len(levels)])
+
+				resp, _ := tr.RoundTrip(req)
+				if resp != nil && resp.Body != nil {
+					resp.Body.Close()
+				}
+
+				mc.logWsEvent(ev, logrus.DebugLevel)
+				_ = mc.redactChannelName("ch1", "general")
+			}
+		}(g)
+	}
+
+	wg.Wait()
 }

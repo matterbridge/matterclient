@@ -364,15 +364,19 @@ func (m *Client) classifyWsCloseError(ws *model.WebSocketClient) error {
 	}
 
 	if errors.Is(discErr, ErrRoutineReconnect) {
-		m.logger.Debugf("websocket closed: %v", m.redactErr(ws.ListenError))
+		if entryEnabled(m.logger, logrus.DebugLevel) {
+			m.logger.Debugf("websocket closed: %v", m.redactErr(ws.ListenError))
+		}
 	} else {
 		m.logger.Errorf("websocket closed: %v", m.redactErr(ws.ListenError))
 	}
 
-	if m.redactLevel() >= redactLevelContent {
-		m.logger.Tracef("websocket ListenError detail: %v", m.redactErr(ws.ListenError))
-	} else {
-		m.logger.Tracef("websocket ListenError detail: %#v", ws.ListenError)
+	if entryEnabled(m.logger, logrus.TraceLevel) {
+		if m.redactLevel() >= redactLevelContent {
+			m.logger.Tracef("websocket ListenError detail: %v", m.redactErr(ws.ListenError))
+		} else {
+			m.logger.Tracef("websocket ListenError detail: %#v", ws.ListenError)
+		}
 	}
 
 	return discErr
@@ -911,10 +915,14 @@ func (t *timedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	duration := time.Since(start)
 	t.stats.recordHTTP(duration, resp, err)
 
-	if t.logger != nil {
+	if entryEnabled(t.logger, logrus.WarnLevel) {
 		// Only the path is logged, the query string can carry credentials.
 		level := redactLevelFromAtomic(t.redactLogs)
-		logPath := redactAPIPath(level, req.URL.Path)
+
+		var logPath string
+		if req != nil && req.URL != nil {
+			logPath = redactAPIPath(level, req.URL.EscapedPath())
+		}
 
 		if err != nil {
 			t.logger.Warnf("%s %s: %s (%s)", req.Method, logPath, redactErrValue(level, err), duration.Round(time.Millisecond))
@@ -1354,7 +1362,7 @@ func (m *Client) registerTeam(team *model.Team) bool {
 	if team.Name == m.Credentials.Team {
 		if !exists {
 			m.logger.Infof("found our team %s (id: %s)", m.redactTeam(team.Name), team.Id)
-		} else {
+		} else if entryEnabled(m.logger, logrus.DebugLevel) {
 			m.logger.Debugf("found our team %s (id: %s)", m.redactTeam(team.Name), team.Id)
 		}
 	}
@@ -1383,7 +1391,7 @@ func (m *Client) registerTeam(team *model.Team) bool {
 
 	m.Unlock()
 
-	if !needUsers {
+	if !needUsers && entryEnabled(m.logger, logrus.DebugLevel) {
 		m.logger.Debugf("skipping user fetch for team %s: cache is only %v old", m.redactTeam(team.Name), cacheAge.Round(time.Second))
 	}
 
@@ -1447,7 +1455,9 @@ func (m *Client) fetchTeamsUsersSync(ctx context.Context, teams []*model.Team) e
 func (m *Client) fetchTeamUsers(ctx context.Context, team *model.Team) error {
 	const batchSize = mattermostPerPageMax
 
-	m.logger.Tracef("fetching users for team %s (cache expired or missing)", m.redactTeam(team.Name))
+	if entryEnabled(m.logger, logrus.TraceLevel) {
+		m.logger.Tracef("fetching users for team %s (cache expired or missing)", m.redactTeam(team.Name))
+	}
 
 	teamUsers := make(map[string]struct{}, batchSize)
 
@@ -1679,7 +1689,9 @@ func (m *Client) doLogin(ctx context.Context, firstConnection bool, b *backoff.B
 			return errors.New("login aborted")
 		}
 
-		m.logger.Debugf("%s %s %s %s #%d", logmsg, m.redactTeam(m.Credentials.Team), m.redactContent(m.Credentials.Login), m.Server, retryCount)
+		if entryEnabled(m.logger, logrus.DebugLevel) {
+			m.logger.Debugf("%s %s %s %s #%d", logmsg, m.redactTeam(m.Credentials.Team), m.redactLogin(m.Credentials.Login), m.Server, retryCount)
+		}
 
 		user, resp, token, err := m.attemptLogin(ctx, firstConnection)
 		if err == nil && user != nil {
@@ -1694,7 +1706,7 @@ func (m *Client) doLogin(ctx context.Context, firstConnection bool, b *backoff.B
 		}
 
 		//  Log the error and handle the firstConnection fail-fast behavior
-		if err != nil {
+		if err != nil && entryEnabled(m.logger, logrus.DebugLevel) {
 			m.logger.Debug(m.redactErr(err))
 		}
 
@@ -2268,7 +2280,9 @@ func (m *Client) wsConnect(ctx context.Context) error {
 		if err != nil {
 			d := b.Duration()
 
-			m.logger.Debugf("WSS: %s, reconnecting in %s", m.redactErr(err), d)
+			if entryEnabled(m.logger, logrus.DebugLevel) {
+				m.logger.Debugf("WSS: %s, reconnecting in %s", m.redactErr(err), d)
+			}
 
 			select {
 			case <-ctx.Done():
@@ -2643,7 +2657,7 @@ func (m *Client) reconnectLogout(ctx context.Context) {
 	}
 	m.wsMu.Unlock()
 
-	if err != nil {
+	if err != nil && entryEnabled(m.logger, logrus.DebugLevel) {
 		m.logger.Debugf("reconnectLogout encountered error during teardown: %v", m.redactErr(err))
 		// We deliberately don't return the error here.
 		// A failure to cleanly logout should NOT stop us from trying to reconnect!
@@ -2676,7 +2690,10 @@ func (m *Client) closeLocal(clearWs bool) {
 		cancel()
 	}
 
-	m.logger.Debugf("logout as %s (team: %s) on %s", m.redactContent(m.Credentials.Login), m.redactTeam(m.Credentials.Team), m.Server)
+	if entryEnabled(m.logger, logrus.DebugLevel) {
+		m.logger.Debugf("logout as %s (team: %s) on %s", m.redactLogin(m.Credentials.Login), m.redactTeam(m.Credentials.Team), m.Server)
+	}
+
 	m.wsMu.Lock()
 	m.WsQuit = true
 	m.WsConnected = false
@@ -2756,7 +2773,7 @@ func (m *Client) invalidateServerSession(ctx context.Context) {
 	logoutClient.AuthToken = tok
 
 	_, err := logoutClient.Logout(ctx)
-	if err != nil {
+	if err != nil && entryEnabled(m.logger, logrus.DebugLevel) {
 		// Ignore context/network errors on teardown so reconnects can proceed
 		m.logger.Debugf("HTTP logout failed (ignored): %v", m.redactErr(err))
 	}
@@ -3026,12 +3043,16 @@ func (m *Client) HttpPing(ctx context.Context) (string, error) {
 
 	status, _, err := m.Client.GetPing(ctx)
 	if err != nil {
-		m.apiLogger.Warnf("HttpPing: GetPing: %v", m.redactErr(err))
+		if entryEnabled(m.apiLogger, logrus.WarnLevel) {
+			m.apiLogger.Warnf("HttpPing: GetPing: %v", m.redactErr(err))
+		}
 
 		return "", err
 	}
 
-	m.apiLogger.Debugf("HttpPing: GetPing: %s", status)
+	if entryEnabled(m.apiLogger, logrus.DebugLevel) {
+		m.apiLogger.Debugf("HttpPing: GetPing: %s", status)
+	}
 
 	return status, nil
 }
@@ -3184,51 +3205,53 @@ func (m *Client) syncActiveContextStatuses(ctx context.Context) {
 	dormantThresholdMs := time.Now().Add(-2 * 24 * time.Hour).UnixMilli()
 
 	seen := make(map[string]struct{}, 500)
+	traceEnabled := entryEnabled(m.logger, logrus.TraceLevel)
+	redactLevel := m.redactLevel()
 
 	// Collect users from active project / small channels
 	for chanID := range m.Users.joinedChannels {
 		ch, hasData := m.Users.channelData[chanID]
 
-		chanName := chanID
-		if hasData && ch.Name != "" {
-			chanName = ch.Name
-		}
-
-		logChanName := chanName
-
-		if hasData && ch.Name != "" {
-			if m.redactLevel() >= redactLevelAll ||
-				(m.redactLevel() >= redactLevelUsers && (ch.Type == model.ChannelTypeDirect || ch.Type == model.ChannelTypeGroup)) {
-				logChanName = chanID
+		var logChanName string
+		if traceEnabled {
+			logChanName = chanID
+			if hasData && ch.Name != "" &&
+				redactLevel < redactLevelAll &&
+				(redactLevel < redactLevelUsers || (ch.Type != model.ChannelTypeDirect && ch.Type != model.ChannelTypeGroup)) {
+				logChanName = ch.Name
 			}
 		}
 
-		if hasData {
-			// Skip archived / deleted channels
-			if ch.DeleteAt > 0 {
+		// Skip archived / deleted channels
+		if hasData && ch.DeleteAt > 0 {
+			if traceEnabled {
 				m.logger.Tracef("SyncActiveContext: skipping archived channel %s", logChanName)
-
-				continue
 			}
 
-			// Skip dormant channels with no recent activity
-			if ch.LastPostAt > 0 && ch.LastPostAt < dormantThresholdMs {
+			continue
+		}
+
+		// Skip dormant channels with no recent activity
+		if hasData && ch.LastPostAt > 0 && ch.LastPostAt < dormantThresholdMs {
+			if traceEnabled {
 				m.logger.Tracef("SyncActiveContext: skipping dormant channel %s (LastPostAt: %v)", logChanName, time.UnixMilli(ch.LastPostAt))
-
-				continue
 			}
+
+			continue
 		}
 
 		uMap, ok := m.Users.channels[chanID]
 		if !ok || (totalUsers > 50 && len(uMap) >= maxChannelSize) {
-			if ok {
+			if ok && traceEnabled {
 				m.logger.Tracef("SyncActiveContext: skipping broadcast channel %s (%d users >= %d max)", logChanName, len(uMap), maxChannelSize)
 			}
 
 			continue
 		}
 
-		m.logger.Tracef("SyncActiveContext: including channel %s (%d users)", logChanName, len(uMap))
+		if traceEnabled {
+			m.logger.Tracef("SyncActiveContext: including channel %s (%d users)", logChanName, len(uMap))
+		}
 
 		for uID := range uMap {
 			// Skip deactivated / suspended users
@@ -4107,8 +4130,10 @@ func (m *Client) syncSingleUser(ctx context.Context, event *model.WebSocketEvent
 		return
 	}
 
-	userName := m.GetCachedUserName(userID)
-	m.apiLogger.Debugf("syncSingleUser: GetUser: User: %s (%s)", m.redactUser(userName), userID)
+	if entryEnabled(m.apiLogger, logrus.DebugLevel) {
+		userName := m.GetCachedUserName(userID)
+		m.apiLogger.Debugf("syncSingleUser: GetUser: User: %s (%s)", m.redactUser(userName), userID)
+	}
 
 	user, _, err := m.Client.GetUser(ctx, userID, "")
 	if err != nil {
@@ -4116,7 +4141,9 @@ func (m *Client) syncSingleUser(ctx context.Context, event *model.WebSocketEvent
 		return
 	}
 
-	m.logger.Debugf("dynamically caching updated/new user: %s", m.redactUser(user.Username))
+	if entryEnabled(m.logger, logrus.DebugLevel) {
+		m.logger.Debugf("dynamically caching updated/new user: %s", m.redactUser(user.Username))
+	}
 
 	teamID, _ := event.GetData()["team_id"].(string)
 

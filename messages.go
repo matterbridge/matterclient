@@ -37,7 +37,9 @@ func (m *Client) CreatePost(ctx context.Context, post *model.Post) (*model.Post,
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("CreatePost: User: %s (%s), Channel: %s (%s) #%d", m.redactUser(userName), post.UserId, m.redactChannelName(post.ChannelId, channelName), post.ChannelId, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("CreatePost: User: %s (%s), Channel: %s (%s) #%d", m.redactUser(userName), post.UserId, m.redactChannelName(post.ChannelId, channelName), post.ChannelId, retryCount)
+		}
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -313,7 +315,9 @@ func (m *Client) GetPosts(ctx context.Context, channelID string, limit int) *mod
 	perPage := min(limit, batchSize)
 
 	for fetched < limit {
-		m.apiLogger.Debugf("GetPosts: Channel: %s (%s), Page: %d, PerPage: %d #%d", m.redactChannelName(channelID, channelName), channelID, idx, perPage, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("GetPosts: Channel: %s (%s), Page: %d, PerPage: %d #%d", m.redactChannelName(channelID, channelName), channelID, idx, perPage, retryCount)
+		}
 
 		res, resp, err := m.Client.GetPostsForChannel(ctx, channelID, idx, perPage, "", false, false)
 		if err != nil {
@@ -436,7 +440,9 @@ func (m *Client) GetPostsSince(ctx context.Context, channelID string, time int64
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("GetPostsSince: Channel: %s (%s), Since: %d #%d", m.redactChannelName(channelID, channelName), channelID, time, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("GetPostsSince: Channel: %s (%s), Since: %d #%d", m.redactChannelName(channelID, channelName), channelID, time, retryCount)
+		}
 
 		res, resp, err := m.Client.GetPostsSince(ctx, channelID, time, false)
 		if err == nil {
@@ -539,7 +545,9 @@ func (m *Client) PostMessage(ctx context.Context, channelID string, text string,
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("PostMessage: Channel: %s (%s), RootID: %s #%d", m.redactChannelName(channelID, channelName), channelID, rootID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("PostMessage: Channel: %s (%s), RootID: %s #%d", m.redactChannelName(channelID, channelName), channelID, rootID, retryCount)
+		}
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -575,7 +583,9 @@ func (m *Client) PostMessageWithFiles(ctx context.Context, channelID string, tex
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("PostMessageWithFiles: Channel: %s (%s), RootID %s #%d", m.redactChannelName(channelID, channelName), channelID, rootID, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("PostMessageWithFiles: Channel: %s (%s), RootID %s #%d", m.redactChannelName(channelID, channelName), channelID, rootID, retryCount)
+		}
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -667,7 +677,9 @@ func (m *Client) SendDirectMessageProps(ctx context.Context, toUserID string, ms
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("SendDirectMessageProps: CreatePost: User: %s (%s), Channel: %s (%s) #%d", m.redactUser(userName), post.UserId, m.redactChannelName(post.ChannelId, channelName), post.ChannelId, retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("SendDirectMessageProps: CreatePost: User: %s (%s), Channel: %s (%s) #%d", m.redactUser(userName), post.UserId, m.redactChannelName(post.ChannelId, channelName), post.ChannelId, retryCount)
+		}
 
 		res, resp, err := m.Client.CreatePost(ctx, post)
 		if err == nil {
@@ -741,7 +753,9 @@ func (m *Client) UploadFile(ctx context.Context, data []byte, channelID string, 
 	retryCount := 0
 
 	for {
-		m.apiLogger.Debugf("UploadFile: Channel: %s (%s), size=%dB #%d", m.redactChannelName(channelID, channelName), channelID, len(data), retryCount)
+		if m.apiDebugEnabled() {
+			m.apiLogger.Debugf("UploadFile: Channel: %s (%s), size=%dB #%d", m.redactChannelName(channelID, channelName), channelID, len(data), retryCount)
+		}
 
 		f, resp, err := m.Client.UploadFile(ctx, data, channelID, filename)
 		if err == nil && f != nil && len(f.FileInfos) > 0 {
